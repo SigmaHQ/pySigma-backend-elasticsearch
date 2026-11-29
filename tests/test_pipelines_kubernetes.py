@@ -227,3 +227,24 @@ def test_ecs_kubernetes_objectref_alias_empty_value():
     assert LuceneBackend(ecs_kubernetes()).convert(rule) == [
         "kubernetes.audit.kind:Event AND (kubernetes.audit.verb:create)"
     ]
+
+
+def test_ecs_kubernetes_request_fields():
+    rule = SigmaCollection.from_yaml(
+        """
+        title: Test
+        status: test
+        logsource:
+            product: kubernetes
+            service: audit
+        detection:
+            selection:
+                responseStatus.code: 403
+                requestURI|contains: /exec
+                userAgent|contains: curl
+            condition: selection
+        """
+    )
+    assert LuceneBackend(ecs_kubernetes()).convert(rule) == [
+        "kubernetes.audit.kind:Event AND (kubernetes.audit.responseStatus.code:403 AND kubernetes.audit.requestURI:*\\/exec* AND user_agent.original:*curl*)"
+    ]
