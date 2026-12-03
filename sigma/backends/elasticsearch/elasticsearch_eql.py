@@ -412,6 +412,17 @@ class EqlBackend(LuceneRegexMixin, TextQueryBackend):
 
         return super().convert_condition_not(cond, state)
 
+    def convert_condition_field_eq_val_cidr(
+        self, cond: ConditionFieldEqualsValueExpression, state: ConversionState
+    ) -> Union[str, DeferredQueryExpression]:
+        if getattr(cond.value.network.network_address, "scope_id", None) is not None:
+            # An IPv6 zone ID ("fe80::1%eth0") is free text that would end up in the query.
+            raise SigmaFeatureNotSupportedByBackendError(
+                "CIDR values with an IPv6 zone ID are not supported by the EQL backend.",
+                source=cond.source,
+            )
+        return super().convert_condition_field_eq_val_cidr(cond, state)
+
     def compare_precedence(self, outer: ConditionItem, inner: ConditionItem) -> bool:
         """Override precedence check for null field conditions."""
         if isinstance(inner, ConditionNOT) and EqlBackend._is_field_null_condition(
