@@ -580,12 +580,28 @@ def test_elasticsearch_ndjson_lucene(lucene_backend: LuceneBackend):
             "sort": ["@timestamp", "desc"],
             "version": 1,
             "kibanaSavedObjectMeta": {
-                "searchSourceJSON": '{"index": "beats-*", "filter": [], "highlight": {"pre_tags": ["@kibana-highlighted-field@"], "post_tags": ["@/kibana-highlighted-field@"], "fields": {"*": {}}, "require_field_match": false, "fragment_size": 2147483647}, "query": {"query_string": {"query": "fieldA:valueA AND fieldB:valueB", "analyze_wildcard": true}}}'
+                "searchSourceJSON": '{'
+                    '"index": ["apm-*-transaction*", "auditbeat-*", "endgame-*", "filebeat-*", "logs-*", "packetbeat-*", "traces-apm*", "winlogbeat-*", "-*elastic-cloud-logs-*"], '
+                    '"filter": [], '
+                    '"highlight": {'
+                        '"pre_tags": ["@kibana-highlighted-field@"], '
+                        '"post_tags": ["@/kibana-highlighted-field@"], '
+                        '"fields": {"*": {}}, '
+                        '"require_field_match": false, '
+                        '"fragment_size": 2147483647'
+                    '}, '
+                    '"query": {'
+                        '"query_string": {'
+                            '"query": "fieldA:valueA AND fieldB:valueB", '
+                            '"analyze_wildcard": true'
+                        '}'
+                    '}'
+                '}'
             },
         },
         "references": [
             {
-                "id": "beats-*",
+                "id": ["apm-*-transaction*", "auditbeat-*", "endgame-*", "filebeat-*", "logs-*", "packetbeat-*", "traces-apm*", "winlogbeat-*", "-*elastic-cloud-logs-*"],
                 "name": "kibanaSavedObjectMeta.searchSourceJSON.index",
                 "type": "index-pattern",
             }
