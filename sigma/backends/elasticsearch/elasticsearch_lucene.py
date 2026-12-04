@@ -678,7 +678,10 @@ class LuceneBackend(LuceneRegexMixin, TextQueryBackend):
         # generated query is embedded into a template, e.g. a JSON format with additional
         # information from the Sigma rule.
         columns = []
-        index = self.index_names
+        if isinstance(self.index_names, str):
+            index = self.index_names
+        else:
+            index = ""
         ndjson = {
             "id": str(rule.id),
             "type": "search",
