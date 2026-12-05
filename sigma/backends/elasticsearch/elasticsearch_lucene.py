@@ -82,8 +82,10 @@ class LuceneBackend(LuceneRegexMixin, TextQueryBackend):
     wildcard_multi: ClassVar[str] = "*"
     # Character used as single-character wildcard
     wildcard_single: ClassVar[str] = "?"
+    # Characters that the query_string parser treats as whitespace between terms
+    query_string_whitespace: ClassVar[str] = " \t\n\r\u3000"
     # Characters quoted in addition to wildcards and string quote
-    add_escaped: ClassVar[str] = '+-=&|!(){}[]<>^"~*?:\\/ '
+    add_escaped: ClassVar[str] = '+-=&|!(){}[]<>^"~*?:\\/' + query_string_whitespace
     bool_values: ClassVar[Dict[bool, str]] = (
         {  # Values to which boolean values are mapped.
             True: "true",
@@ -304,7 +306,10 @@ class LuceneBackend(LuceneRegexMixin, TextQueryBackend):
                 self.escape_char,
                 self.wildcard_multi,
                 self.wildcard_single,
-                self.str_quote + self.add_escaped.replace(" ", ""),
+                self.str_quote
+                + "".join(
+                    c for c in self.add_escaped if c not in self.query_string_whitespace
+                ),
                 self.filter_chars,
             )
             return self.str_quote + converted + self.str_quote
