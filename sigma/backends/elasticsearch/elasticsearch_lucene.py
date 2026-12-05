@@ -301,7 +301,9 @@ class LuceneBackend(LuceneRegexMixin, TextQueryBackend):
                 self.wildcard_multi,
                 self.wildcard_single,
                 self.str_quote
-                + "".join(c for c in self.add_escaped if c not in self.query_string_whitespace),
+                + "".join(
+                    c for c in self.add_escaped if c not in self.query_string_whitespace
+                ),
                 self.filter_chars,
             )
             return self.str_quote + converted + self.str_quote
