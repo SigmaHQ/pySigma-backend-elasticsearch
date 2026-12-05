@@ -1,6 +1,6 @@
 [project]
 name = "pySigma-backend-elasticsearch"
-version = "2.1.1"
+version = "2.2.0"
 description = "pySigma Elasticsearch backend supporting Lucene, ES|QL (with correlations) and EQL queries"
 readme = "README.md"
 authors = [
@@ -19,12 +19,12 @@ packages = [
 
 [tool.poetry.dependencies]
 python = "^3.11"
-pysigma = "^2.1.0"
+pysigma = "^2.2.0"
 
 [tool.poetry.group.dev.dependencies]
 pytest = "^9.2"
 pytest-cov = "^7.0"
-coverage = "^7.16"
+coverage = "^7.17"
 requests = "^2.34"
 defusedxml = "^0.7.1"
 
