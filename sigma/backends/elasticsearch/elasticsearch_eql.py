@@ -410,6 +410,12 @@ class EqlBackend(LuceneRegexMixin, TextQueryBackend):
     def convert_condition_field_eq_val_cidr(
         self, cond: ConditionFieldEqualsValueExpression, state: ConversionState
     ) -> Union[str, DeferredQueryExpression]:
+        if getattr(cond.value.network.network_address, "scope_id", None) is not None:
+            # An IPv6 zone ID ("fe80::1%eth0") is free text that would end up in the query.
+            raise SigmaFeatureNotSupportedByBackendError(
+                "CIDR values with an IPv6 zone ID are not supported by the EQL backend.",
+                source=cond.source,
+            )
         # pySigma fills cidr_expression with the raw field name, so the field is quoted here
         # like in every other expression.
         network = cond.value.network

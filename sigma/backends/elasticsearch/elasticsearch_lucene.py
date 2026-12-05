@@ -86,8 +86,10 @@ class LuceneBackend(LuceneRegexMixin, TextQueryBackend):
     wildcard_multi: ClassVar[str] = "*"
     # Character used as single-character wildcard
     wildcard_single: ClassVar[str] = "?"
+    # Characters that the query_string parser treats as whitespace between terms
+    query_string_whitespace: ClassVar[str] = " \t\n\r\u3000"
     # Characters quoted in addition to wildcards and string quote
-    add_escaped: ClassVar[str] = '+-=&|!(){}[]<>^"~*?:\\/ '
+    add_escaped: ClassVar[str] = '+-=&|!(){}[]<>^"~*?:\\/' + query_string_whitespace
     bool_values: ClassVar[Dict[bool, str]] = (
         {  # Values to which boolean values are mapped.
             True: "true",
@@ -253,6 +255,12 @@ class LuceneBackend(LuceneRegexMixin, TextQueryBackend):
     def convert_condition_field_eq_val_cidr(
         self, cond: ConditionFieldEqualsValueExpression, state: ConversionState
     ) -> Union[str, DeferredQueryExpression]:
+        if getattr(cond.value.network.network_address, "scope_id", None) is not None:
+            # An IPv6 zone ID ("fe80::1%eth0") is free text that would end up in the query.
+            raise SigmaFeatureNotSupportedByBackendError(
+                "CIDR values with an IPv6 zone ID are not supported by the Lucene backend.",
+                source=cond.source,
+            )
         # pySigma fills cidr_expression with the raw field name, so the field is escaped here
         # like in every other expression. The colons of an IPv6 network are escaped.
         network = cond.value.network
@@ -303,7 +311,10 @@ class LuceneBackend(LuceneRegexMixin, TextQueryBackend):
                 self.escape_char,
                 self.wildcard_multi,
                 self.wildcard_single,
-                self.str_quote + self.add_escaped.replace(" ", ""),
+                self.str_quote
+                + "".join(
+                    c for c in self.add_escaped if c not in self.query_string_whitespace
+                ),
                 self.filter_chars,
             )
             return self.str_quote + converted + self.str_quote
