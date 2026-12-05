@@ -11,6 +11,7 @@ from sigma.conditions import (
     ConditionFieldEqualsValueExpression,
 )
 from sigma.types import SigmaCompareExpression, SigmaString, SpecialChars
+from sigma.exceptions import SigmaFeatureNotSupportedByBackendError
 import sigma
 import re
 import json
@@ -259,6 +260,17 @@ class ESQLBackend(LuceneRegexMixin, TextQueryBackend):
                 value=self.convert_value_like(value),
             )
         return super().convert_condition_field_eq_val_str(cond, state)
+
+    def convert_condition_field_eq_val_cidr(
+        self, cond: ConditionFieldEqualsValueExpression, state: ConversionState
+    ) -> Union[str, DeferredQueryExpression]:
+        if getattr(cond.value.network.network_address, "scope_id", None) is not None:
+            # An IPv6 zone ID ("fe80::1%eth0") is free text that would end up in the query.
+            raise SigmaFeatureNotSupportedByBackendError(
+                "CIDR values with an IPv6 zone ID are not supported by the ES|QL backend.",
+                source=cond.source,
+            )
+        return super().convert_condition_field_eq_val_cidr(cond, state)
 
     @staticmethod
     def _is_like_match(value: SigmaString) -> bool:
