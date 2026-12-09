@@ -68,8 +68,12 @@ class LuceneBackend(LuceneRegexMixin, TextQueryBackend):
     # Escaping
     # Character to escape particular parts defined in field_escape_pattern.
     field_escape: ClassVar[str] = "\\"
-    # All matches of this pattern are prepended with the string contained in field_escape.
-    field_escape_pattern: ClassVar[Pattern] = re.compile("[\\s*]")
+    # All matches of this pattern are prepended with the string contained in field_escape:
+    # whitespace and every query_string reserved character, so a field name stays one term.
+    # '+' and '-' are only special at the start of a term, so they are escaped only there.
+    field_escape_pattern: ClassVar[Pattern] = re.compile(
+        r'^[+\-]|[\s*=&|!(){}\[\]<>^"~?:\\/]'
+    )
 
     # Values
     # string quoting character (added as escaping character)
@@ -82,8 +86,10 @@ class LuceneBackend(LuceneRegexMixin, TextQueryBackend):
     wildcard_multi: ClassVar[str] = "*"
     # Character used as single-character wildcard
     wildcard_single: ClassVar[str] = "?"
+    # Characters that the query_string parser treats as whitespace between terms
+    query_string_whitespace: ClassVar[str] = " \t\n\r\u3000"
     # Characters quoted in addition to wildcards and string quote
-    add_escaped: ClassVar[str] = '+-=&|!(){}[]<>^"~*?:\\/ '
+    add_escaped: ClassVar[str] = '+-=&|!(){}[]<>^"~*?:\\/' + query_string_whitespace
     bool_values: ClassVar[Dict[bool, str]] = (
         {  # Values to which boolean values are mapped.
             True: "true",
@@ -240,22 +246,29 @@ class LuceneBackend(LuceneRegexMixin, TextQueryBackend):
     ) -> Union[str, DeferredQueryExpression]:
         """When checking if a field is not null, convert "NOT NOT _exists_:field" to "_exists_:field"."""
         if LuceneBackend._is_field_null_condition(cond.args[0]):
-            return f"_exists_:{cond.args[0].field}"
+            return self.field_exists_expression.format(
+                field=self.escape_and_quote_field(cond.args[0].field)
+            )
 
         return super().convert_condition_not(cond, state)
 
     def convert_condition_field_eq_val_cidr(
         self, cond: ConditionFieldEqualsValueExpression, state: ConversionState
     ) -> Union[str, DeferredQueryExpression]:
-        if ":" in cond.value.cidr:
-            return (
-                super()
-                .convert_condition_field_eq_val_cidr(cond, state)
-                .replace(":", r"\:")
-                .replace(r"\:", ":", 1)
+        if getattr(cond.value.network.network_address, "scope_id", None) is not None:
+            # An IPv6 zone ID ("fe80::1%eth0") is free text that would end up in the query.
+            raise SigmaFeatureNotSupportedByBackendError(
+                "CIDR values with an IPv6 zone ID are not supported by the Lucene backend.",
+                source=cond.source,
             )
-        else:
-            return super().convert_condition_field_eq_val_cidr(cond, state)
+        # pySigma fills cidr_expression with the raw field name, so the field is escaped here
+        # like in every other expression. The colons of an IPv6 network are escaped.
+        network = cond.value.network
+        return self.cidr_expression.format(
+            field=self.escape_and_quote_field(cond.field),
+            network=str(network.network_address).replace(":", r"\:"),
+            prefixlen=network.prefixlen,
+        )
 
     def convert_condition_field_eq_expansion(
         self, cond: ConditionFieldEqualsValueExpression, state: ConversionState
@@ -298,7 +311,10 @@ class LuceneBackend(LuceneRegexMixin, TextQueryBackend):
                 self.escape_char,
                 self.wildcard_multi,
                 self.wildcard_single,
-                self.str_quote + self.add_escaped.replace(" ", ""),
+                self.str_quote
+                + "".join(
+                    c for c in self.add_escaped if c not in self.query_string_whitespace
+                ),
                 self.filter_chars,
             )
             return self.str_quote + converted + self.str_quote
