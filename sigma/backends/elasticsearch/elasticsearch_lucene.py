@@ -67,6 +67,8 @@ class LuceneBackend(LuceneRegexMixin, TextQueryBackend):
     not_token: ClassVar[str] = "NOT"
     # Token inserted between field and value (without separator)
     eq_token: ClassVar[str] = ":"
+    # Terms that the query_string parser reads as boolean operators
+    operator_words: ClassVar[Tuple[str, ...]] = ("AND", "OR", "NOT")
 
     # String output
     # Fields
@@ -342,7 +344,19 @@ class LuceneBackend(LuceneRegexMixin, TextQueryBackend):
                 self.filter_chars,
             )
             return self.str_quote + converted + self.str_quote
-        return super().convert_value_str(s, state)
+        return self.escape_operator_word(super().convert_value_str(s, state))
+
+    def escape_operator_word(self, term: str) -> str:
+        """
+        A term that is exactly AND, OR or NOT is parsed as boolean operator by query_string. The
+        first character is escaped so it stays a term.
+        """
+        if term in self.operator_words:
+            return self.escape_char + term
+        return term
+
+    def escape_and_quote_field(self, field_name: str) -> str:
+        return self.escape_operator_word(super().escape_and_quote_field(field_name))
 
     def convert_condition_val_str(
         self, cond: ConditionValueExpression, state: ConversionState
