@@ -39,6 +39,7 @@ from sigma.types import (
     SigmaFieldReference,
     SpecialChars,
     SigmaString,
+    SigmaCasedString,
     SigmaRegularExpressionFlag,
 )
 from sigma.exceptions import SigmaFeatureNotSupportedByBackendError
@@ -139,7 +140,11 @@ class EqlBackend(LuceneRegexMixin, TextQueryBackend):
 
     # Case sensitive string matching expression. String is quoted/escaped like a normal string.
     # Placeholders {field} and {value} are replaced with field name and quoted/escaped string.
+    # == compares literally; values with wildcards use the case-sensitive like operator.
     case_sensitive_match_expression: ClassVar[Optional[str]] = "{field} == {value}"
+    case_sensitive_wildcard_match_expression: ClassVar[str] = "{field} like {value}"
+    # Operator for lists of case-sensitive (|cased) values
+    or_in_operator_case_sensitive: ClassVar[str] = " like "
 
     # cidr expressions
     # CIDR expression query as format string with placeholders {field} = {value}
@@ -409,6 +414,18 @@ class EqlBackend(LuceneRegexMixin, TextQueryBackend):
             + self.bool_values[cond.value.boolean]
         )
 
+    def convert_condition_field_eq_val_str_case_sensitive(
+        self, cond: ConditionFieldEqualsValueExpression, state: ConversionState
+    ) -> Union[str, DeferredQueryExpression]:
+        """|cased values with wildcards are matched with like, == would compare the
+        wildcard characters literally."""
+        if cond.value.contains_special():
+            return self.case_sensitive_wildcard_match_expression.format(
+                field=self.escape_and_quote_field(cond.field),
+                value=self.convert_value_str(cond.value, state),
+            )
+        return super().convert_condition_field_eq_val_str_case_sensitive(cond, state)
+
     def decide_convert_condition_as_in_expression(
         self, cond: Union[ConditionOR, ConditionAND], state: ConversionState
     ) -> bool:
@@ -420,10 +437,19 @@ class EqlBackend(LuceneRegexMixin, TextQueryBackend):
         operator of its scalar form:
 
             destination.port==80 or destination.port==443
+
+        A list is either case-insensitive (like~) or |cased (like), not mixed.
         """
-        return super().decide_convert_condition_as_in_expression(cond, state) and all(
-            isinstance(arg.value, SigmaString) and not self.is_ip(arg.value) for arg in cond.args
-        )
+        if not all(
+            isinstance(arg, ConditionFieldEqualsValueExpression)
+            and isinstance(arg.value, SigmaString)
+            and not self.is_ip(arg.value)
+            for arg in cond.args
+        ):
+            return False
+        if len({isinstance(arg.value, SigmaCasedString) for arg in cond.args}) > 1:
+            return False
+        return super().decide_convert_condition_as_in_expression(cond, state)
 
     def convert_condition_as_in_expression(
         self, cond: ConditionOR, state: ConversionState
@@ -453,7 +479,22 @@ class EqlBackend(LuceneRegexMixin, TextQueryBackend):
 
         return self.field_in_list_expression.format(
             field=self.escape_and_quote_field(field_name),
-            op=(self.or_in_operator if isinstance(cond, ConditionOR) else self.and_in_operator),
+            op=(
+                self.or_in_operator_case_sensitive
+                if isinstance(cond, ConditionOR)
+                and all(
+                    isinstance(
+                        cast(ConditionFieldEqualsValueExpression, arg).value,
+                        SigmaCasedString,
+                    )
+                    for arg in cond.args
+                )
+                else (
+                    self.or_in_operator
+                    if isinstance(cond, ConditionOR)
+                    else self.and_in_operator
+                )
+            ),
             list=self.list_separator.join(values),
         )
 
