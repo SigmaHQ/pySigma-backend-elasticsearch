@@ -15,6 +15,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: ankane/setup-elasticsearch@v1
+        if: ${{ matrix.os == 'ubuntu-latest' }}
       - uses: actions/checkout@v7
       - name: Install Poetry
         run: pipx install poetry
