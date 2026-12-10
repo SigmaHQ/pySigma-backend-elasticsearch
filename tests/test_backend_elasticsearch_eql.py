@@ -136,6 +136,48 @@ def test_eql_in_expression(eql_backend: EqlBackend):
         'any where fieldA like~ ("valueA", "valueB", "valueC*")'
     ]
 
+def test_eql_number_list(eql_backend: EqlBackend):
+    """like~ requires a string field and in fails on keyword fields: numbers are == comparisons."""
+    rule = SigmaCollection.from_yaml(
+        """
+            title: Test
+            status: test
+            logsource:
+                category: test_category
+                product: test_product
+            detection:
+                sel:
+                    DestinationPort:
+                        - 445
+                        - 139
+                    fieldB: valueB
+                condition: sel
+        """
+    )
+    assert eql_backend.convert(rule) == [
+        'any where (DestinationPort==445 or DestinationPort==139) and fieldB:"valueB"'
+    ]
+
+
+def test_eql_mixed_number_string_list(eql_backend: EqlBackend):
+    rule = SigmaCollection.from_yaml(
+        """
+            title: Test
+            status: test
+            logsource:
+                category: test_category
+                product: test_product
+            detection:
+                sel:
+                    fieldA:
+                        - 445
+                        - valueA
+                condition: sel
+        """
+    )
+    assert eql_backend.convert(rule) == ['any where fieldA==445 or fieldA:"valueA"']
+
+
 def test_eql_contains_expression(eql_backend: EqlBackend):
     rule = SigmaCollection.from_yaml(
         """
@@ -604,7 +646,7 @@ def test_eql_keyword_quotes(eql_backend: EqlBackend):
         """
     )
     assert eql_backend.convert(rule) == [
-        'any where (Field like~ ("1234", "5678")) and ("keywordA" or "keywordB")'
+        'any where (Field==1234 or Field==5678) and ("keywordA" or "keywordB")'
     ]
 
 
@@ -655,7 +697,7 @@ def test_eql_keyword_quotes_eqlapi(eql_backend: EqlBackend):
     )
     assert eql_backend.convert(rule, output_format="eqlapi") == [
         {
-            "query": "any where (Field like~ (\"1234\", \"5678\")) and (\"keywordA\" or \"keywordB\")"
+            "query": "any where (Field==1234 or Field==5678) and (\"keywordA\" or \"keywordB\")"
         }
     ]
 
