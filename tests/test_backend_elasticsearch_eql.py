@@ -603,9 +603,9 @@ def test_eql_keyword_quotes(eql_backend: EqlBackend):
                 condition: sel and keywords
         """
     )
-    assert eql_backend.convert(rule) == [
-        'any where (Field like~ ("1234", "5678")) and ("keywordA" or "keywordB")'
-    ]
+    # EQL has no full-text search; a bare string is no valid condition.
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError, match="Keyword"):
+        eql_backend.convert(rule)
 
 
 def test_elasticsearch_eqlapi(eql_backend: EqlBackend):
@@ -653,11 +653,31 @@ def test_eql_keyword_quotes_eqlapi(eql_backend: EqlBackend):
                 condition: sel and keywords
         """
     )
-    assert eql_backend.convert(rule, output_format="eqlapi") == [
-        {
-            "query": "any where (Field like~ (\"1234\", \"5678\")) and (\"keywordA\" or \"keywordB\")"
-        }
-    ]
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError, match="Keyword"):
+        eql_backend.convert(rule, output_format="eqlapi")
+
+
+@pytest.mark.parametrize("value", ["foo", "1234"])
+def test_eql_keyword_rejected(eql_backend: EqlBackend, value):
+    """Unbound strings and numbers are rejected, also with collect_errors."""
+    rule = SigmaCollection.from_yaml(
+        f"""
+            title: Test
+            status: test
+            logsource:
+                category: test_category
+                product: test_product
+            detection:
+                keywords:
+                    - {value}
+                condition: keywords
+        """
+    )
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError, match="Keyword"):
+        eql_backend.convert(rule)
+    backend = EqlBackend(collect_errors=True)
+    assert backend.convert(rule) == []
+    assert isinstance(backend.errors[0][1], SigmaFeatureNotSupportedByBackendError)
 
 
 def test_eql_reference_query(eql_backend: EqlBackend):
