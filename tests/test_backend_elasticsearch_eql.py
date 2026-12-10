@@ -387,6 +387,69 @@ def test_eql_field_name_with_hyphen(eql_backend: EqlBackend):
     ]
 
 
+@pytest.mark.parametrize(
+    "value,expected",
+    [
+        ('"Foo"', 'fieldA == "Foo"'),
+        ('"Foo*"', 'fieldA like "Foo*"'),
+        ('"F?o"', 'fieldA like "F?o"'),
+        ('["Foo*", "Bar"]', 'fieldA like ("Foo*", "Bar")'),
+    ],
+)
+def test_eql_cased(eql_backend: EqlBackend, value, expected):
+    """|cased: == compares wildcards literally, like matches them case-sensitively."""
+    rule = SigmaCollection.from_yaml(
+        f"""
+            title: Test
+            status: test
+            logsource:
+                category: test_category
+                product: test_product
+            detection:
+                sel:
+                    fieldA|cased: {value}
+                condition: sel
+        """
+    )
+    assert eql_backend.convert(rule) == [f"any where {expected}"]
+
+
+def test_eql_cased_contains(eql_backend: EqlBackend):
+    rule = SigmaCollection.from_yaml(
+        """
+            title: Test
+            status: test
+            logsource:
+                category: test_category
+                product: test_product
+            detection:
+                sel:
+                    fieldA|cased|contains: Foo
+                condition: sel
+        """
+    )
+    assert eql_backend.convert(rule) == ['any where fieldA like "*Foo*"']
+
+
+def test_eql_cased_and_uncased_not_merged(eql_backend: EqlBackend):
+    rule = SigmaCollection.from_yaml(
+        """
+            title: Test
+            status: test
+            logsource:
+                category: test_category
+                product: test_product
+            detection:
+                sel1:
+                    fieldA|cased: Foo
+                sel2:
+                    fieldA: bar
+                condition: sel1 or sel2
+        """
+    )
+    assert eql_backend.convert(rule) == ['any where fieldA == "Foo" or fieldA:"bar"']
+
+
 def test_eql_bool_value(eql_backend: EqlBackend):
     rule = SigmaCollection.from_yaml(
         """
