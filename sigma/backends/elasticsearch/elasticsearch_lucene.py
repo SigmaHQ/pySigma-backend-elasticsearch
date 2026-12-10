@@ -885,8 +885,12 @@ class LuceneBackend(LuceneRegexMixin, TextQueryBackend):
                 else 21
             ),
             "risk_score_mapping": [],
+            # Elastic Security severities are low, medium, high and critical.
             "severity": (
-                str(rule.level.name).lower() if rule.level is not None else "low"
+                "low"
+                if rule.level is None
+                or str(rule.level.name).lower() == "informational"
+                else str(rule.level.name).lower()
             ),
             "severity_mapping": [],
             "threat": list(self.finalize_output_threat_model(rule.tags)),
