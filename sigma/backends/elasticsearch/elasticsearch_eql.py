@@ -192,24 +192,15 @@ class EqlBackend(LuceneRegexMixin, TextQueryBackend):
         # "sample": "sample {condition} \n [{search}] {aggregate}",
     }
 
-    temporal_correlation_query: ClassVar[Dict[str, str]] = {
-        "sequence": "sample {groupby} \n {search} "
-    }
     temporal_ordered_correlation_query: ClassVar[Dict[str, str]] = {
         "sequence": "sequence {groupby} with maxspan={timespan} \n {search} {aggregate} {condition}"
     }
 
-    temporal_aggregation_expression: ClassVar[Dict[str, str]] = {
-        "sequence": "by {field}",
-    }
     temporal_ordered_aggregation_expression: ClassVar[Dict[str, str]] = {
         "sequence": "by {field}"
     }
     event_count_aggregation_expression: ClassVar[Dict[str, str]] = {"sequence": ""}
     event_count_condition_expression: ClassVar[Dict[str, str]] = {
-        "sequence": "with runs={count}"
-    }
-    temporal_condition_expression: ClassVar[Dict[str, str]] = {
         "sequence": "with runs={count}"
     }
     temporal_ordered_condition_expression: ClassVar[Dict[str, str]] = {
@@ -277,6 +268,20 @@ class EqlBackend(LuceneRegexMixin, TextQueryBackend):
     def _is_field_null_condition(cond: ConditionItem) -> bool:
         return isinstance(cond, ConditionFieldEqualsValueExpression) and isinstance(
             cond.value, SigmaNull
+        )
+
+    def convert_correlation_temporal_rule(
+        self,
+        rule: SigmaCorrelationRule,
+        output_format: Optional[str] = None,
+        method: str = "default",
+    ) -> List[str]:
+        """Unordered temporal correlations have no valid EQL equivalent: a sequence enforces the
+        order, and a sample has no time window (maxspan) and requires a join key."""
+        raise SigmaFeatureNotSupportedByBackendError(
+            "Temporal correlation rules are not supported by the EQL backend: EQL samples have no "
+            "time window. Use temporal_ordered (EQL sequence) if the order of events is known.",
+            source=rule.source,
         )
 
     def is_ip(self, value: ConditionFieldEqualsValueExpression) -> bool:
