@@ -117,12 +117,13 @@ class ElastalertBackend(LuceneBackend):
         output_format: Optional[str] = None,
         method: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
-        if rule.condition.op in [
-            SigmaCorrelationConditionOperator.LT,
-            SigmaCorrelationConditionOperator.LTE,
+        # The frequency rule type only alerts when at least num_events events occur.
+        if rule.condition.op not in [
+            SigmaCorrelationConditionOperator.GT,
+            SigmaCorrelationConditionOperator.GTE,
         ]:
             raise SigmaFeatureNotSupportedByBackendError(
-                f"Operator '{rule.condition.op}' is not supported by Elastalert backend for event count correlation rules."
+                f"Operator '{rule.condition.op.name.lower()}' is not supported by Elastalert backend for event count correlation rules."
             )
 
         # Bypass LuceneBackend's ES DSL aggregation implementation and use the
@@ -152,6 +153,13 @@ class ElastalertBackend(LuceneBackend):
         output_format: Optional[str] = None,
         method: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
+        # The metric_aggregation rule type only knows the thresholds max_threshold and
+        # min_threshold, so there is no equivalent for eq and neq.
+        if rule.condition.op not in self.correlation_condition_mapping:
+            raise SigmaFeatureNotSupportedByBackendError(
+                f"Operator '{rule.condition.op.name.lower()}' is not supported by Elastalert backend for value count correlation rules."
+            )
+
         elastalert_rule = TextQueryBackend.convert_correlation_value_count_rule(
             self, rule, output_format, method
         )
