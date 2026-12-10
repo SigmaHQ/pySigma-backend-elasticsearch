@@ -940,3 +940,37 @@ def test_elasticsearch_siem_rule_ndjson_output(eql_backend: EqlBackend):
     """Test for output format siem_rule."""
     # TODO: implement a test for the output format
     pass
+
+
+@pytest.mark.parametrize(
+    "level,severity",
+    [
+        ("informational", "low"),
+        ("low", "low"),
+        ("high", "high"),
+        ("critical", "critical"),
+    ],
+)
+@pytest.mark.parametrize("output_format", ["siem_rule", "siem_rule_ndjson"])
+def test_elasticsearch_eql_siemrule_severity(
+    eql_backend: EqlBackend, output_format, level, severity
+):
+    """Kibana rule severities are low, medium, high and critical."""
+    rule = SigmaCollection.from_yaml(
+        f"""
+            title: Test
+            id: c277adc0-f0c4-42e1-af9d-fab062992156
+            status: test
+            level: {level}
+            logsource:
+                category: test_category
+                product: test_product
+            detection:
+                sel:
+                    fieldA: valueA
+                condition: sel
+        """
+    )
+    result = eql_backend.convert(rule, output_format=output_format)[0]
+    params = result["params"] if output_format == "siem_rule" else result
+    assert params["severity"] == severity
