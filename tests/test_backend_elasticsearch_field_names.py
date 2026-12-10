@@ -221,8 +221,15 @@ detection:
 @pytest.mark.parametrize(
     "field,expected",
     [
-        ("fieldA", "fieldA"),
+        ("fieldA", "`fieldA`"),
+        ("process.name", "`process.name`"),
         ("field name", "`field name`"),
+        # keywords, partly read as literals when unquoted
+        ("true", "`true`"),
+        ("a.NULL", "`a.NULL`"),
+        ("event.and", "`event.and`"),
+        ("a.1b", "`a.1b`"),
+        ("größe", "`größe`"),
         (
             "process.name` is not null or true // : x",
             "`process.name`` is not null or true // : x`",
@@ -253,7 +260,7 @@ def test_esql_fieldref_quoted():
         )
         == [
             "from * metadata _id, _index, _version | where "
-            "process.name==`process.parent.name`` or true | eval x=1 //`"
+            "`process.name`==`process.parent.name`` or true | eval x=1 //`"
         ]
     )
 
@@ -307,7 +314,7 @@ correlation:
             )
         )
         == [
-            'from * metadata _id, _index, _version | where fieldA=="value1"\n'
+            'from * metadata _id, _index, _version | where `fieldA`=="value1"\n'
             "| eval timebucket=date_trunc(5minutes, @timestamp) | stats "
             "value_count=count_distinct(`d``) | eval v=1 | stats u=count_distinct(``h`), "
             "`e`` | eval y=1 | stats z=count() by ``f`=values(`e`` | eval y=1 | stats z=count() by ``f`) "

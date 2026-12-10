@@ -66,9 +66,11 @@ class ESQLBackend(LuceneRegexMixin, TextQueryBackend):
     field_quote: ClassVar[str] = (
         "`"  # Character used to quote field characters if field_quote_pattern matches (or not, depending on field_quote_pattern_negation). No field name quoting is done if not set.
     )
-    field_quote_pattern: ClassVar[Pattern] = re.compile(
-        "^[\\w.]+$"
-    )  # Quote field names if this pattern (doesn't) matches, depending on field_quote_pattern_negation. Field name is always quoted if pattern is not set.
+    # Field names are always quoted: ES|QL keywords are case-insensitive and some are read as
+    # literals when unquoted (a field named "true" or "null"), names with a segment starting
+    # with a digit or non-ASCII letters are rejected, and the keyword set grows with new
+    # ES|QL versions. A quoted name can be any field name.
+    field_quote_pattern: ClassVar[Optional[Pattern]] = None
     field_quote_pattern_negation: ClassVar[bool] = (
         True  # Negate field_quote_pattern result. Field name is quoted if pattern doesn't matches if set to True (default).
     )

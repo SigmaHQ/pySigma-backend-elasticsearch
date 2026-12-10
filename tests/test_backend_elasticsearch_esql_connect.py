@@ -890,7 +890,7 @@ class TestConnectElasticsearch:
         )
 
         result_esql = esql_backend.convert(rule)[0]
-        assert "STARTS_WITH(fieldA,fieldB)" in result_esql
+        assert "STARTS_WITH(`fieldA`,`fieldB`)" in result_esql
         self.query_backend_hits(result_esql, num_wanted=2)
 
     def test_connect_esql_fieldref_contains(
@@ -911,7 +911,7 @@ class TestConnectElasticsearch:
         )
 
         result_esql = esql_backend.convert(rule)[0]
-        assert "CONTAINS(fieldA,fieldB)" in result_esql
+        assert "CONTAINS(`fieldA`,`fieldB`)" in result_esql
         self.query_backend_hits(result_esql, num_wanted=3)
 
     def test_connect_esql_fieldref_endswith(
@@ -932,5 +932,5 @@ class TestConnectElasticsearch:
         )
 
         result_esql = esql_backend.convert(rule)[0]
-        assert "ENDS_WITH(fieldA,fieldB)" in result_esql
+        assert "ENDS_WITH(`fieldA`,`fieldB`)" in result_esql
         self.query_backend_hits(result_esql, num_wanted=2)
