@@ -330,7 +330,11 @@ class LuceneBackend(LuceneRegexMixin, TextQueryBackend):
     def convert_value_str(self, s: SigmaString, state: ConversionState) -> str:
         # Phrase-quote multi-word plain values so the query_string parser treats
         # them as phrase queries rather than splitting on whitespace.
-        if not s.contains_special() and " " in str(s):
+        # Plain values with a leading < or > are phrase-quoted too: the query_string parser
+        # turns field:\<5 into a range query even when the bracket is escaped.
+        if not s.contains_special() and (
+            " " in str(s) or str(s).startswith(("<", ">"))
+        ):
             converted = s.convert(
                 self.escape_char,
                 self.wildcard_multi,
