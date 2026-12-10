@@ -311,3 +311,46 @@ detection:
     assert eql_backend.convert(rule) == [
         "sequence by SChannelName with maxspan=15m \n [any where EventID==8004] by UserName with runs=35"
     ]
+
+@pytest.mark.parametrize(
+    "timespan,maxspan",
+    [
+        ("30s", "30s"),
+        ("15m", "15m"),
+        ("2h", "2h"),
+        ("3d", "3d"),
+        # EQL maxspan accepts only ms, s, m, h and d
+        ("2w", "14d"),
+        ("1M", "2629746s"),
+        ("1y", "31556952s"),
+    ],
+)
+def test_correlation_maxspan_units(eql_backend: EqlBackend, timespan, maxspan):
+    correlation_rule = SigmaCollection.from_yaml(
+        f"""
+title: Base rule
+name: base_rule
+status: test
+logsource:
+    category: test
+detection:
+    selection:
+        fieldA: value1
+    condition: selection
+---
+title: Multiple occurrences of base event
+status: test
+correlation:
+    type: event_count
+    rules:
+        - base_rule
+    group-by:
+        - fieldC
+    timespan: {timespan}
+    condition:
+        gte: 10
+"""
+    )
+    assert eql_backend.convert(correlation_rule) == [
+        f'sequence by fieldC with maxspan={maxspan} \n [any where fieldA:"value1"]  with runs=10'
+    ]
