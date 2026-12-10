@@ -102,7 +102,14 @@ class EqlBackend(LuceneRegexMixin, TextQueryBackend):
     wildcard_single: ClassVar[str] = "?"
     # Characters quoted in addition to wildcards and string quote
     # add_escaped: ClassVar[str] = '+-=&|!(){}[]<>^"~*?:\\/ '
-    add_escaped: ClassVar[str] = '\n\r\t\\"'
+    add_escaped: ClassVar[str] = '\\"'
+    # Control characters can't appear raw in EQL strings, they are written as escape sequences
+    # (see quote_string and convert_value_re).
+    control_char_escapes: ClassVar[Dict[str, str]] = {
+        "\n": "\\n",
+        "\r": "\\r",
+        "\t": "\\t",
+    }
     bool_values: ClassVar[Dict[bool, str]] = (
         {  # Values to which boolean values are mapped.
             True: "true",
@@ -272,6 +279,19 @@ class EqlBackend(LuceneRegexMixin, TextQueryBackend):
             "HIGH": 73,
             "CRITICAL": 99,
         }
+
+    def escape_control_chars(self, s: str) -> str:
+        """Write line breaks and tabs as \\n, \\r and \\t. EQL rejects raw line breaks in
+        strings and all three after a backslash."""
+        for char, escaped in self.control_char_escapes.items():
+            s = s.replace(char, escaped)
+        return s
+
+    def quote_string(self, s: str) -> str:
+        return super().quote_string(self.escape_control_chars(s))
+
+    def convert_value_re(self, r, state):
+        return self.escape_control_chars(super().convert_value_re(r, state))
 
     @staticmethod
     def _is_field_null_condition(cond: ConditionItem) -> bool:
