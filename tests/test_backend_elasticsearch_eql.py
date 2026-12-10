@@ -272,7 +272,8 @@ def test_eql_regex_escaped_dollar_sign(eql_backend: EqlBackend):
 
 
 def test_eql_regex_case_insensitive(eql_backend: EqlBackend):
-    """regex is case-sensitive like Sigma re; with the i flag, regex~ ignores case."""
+    """regex is case-sensitive like Sigma re; the i flag is part of the translated pattern,
+    as regex~ doesn't ignore the case of character class ranges in Elasticsearch 8.x."""
     rule = SigmaCollection.from_yaml(
         """
             title: Test
@@ -282,12 +283,12 @@ def test_eql_regex_case_insensitive(eql_backend: EqlBackend):
                 product: test_product
             detection:
                 sel:
-                    fieldA|re|i: foo
+                    fieldA|re|i: foo[a-f]
                 condition: sel
         """
     )
     assert eql_backend.convert(rule) == [
-        'any where fieldA regex~ ".*(foo).*"'
+        'any where fieldA regex ".*([fF][oO][oO][a-fA-F]).*"'
     ]
 
 

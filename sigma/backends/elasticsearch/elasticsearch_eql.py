@@ -112,15 +112,17 @@ class EqlBackend(LuceneRegexMixin, TextQueryBackend):
 
     # Regular expressions
     # Regular expression query as format string with placeholders {field} and {regex}
-    # regex is case-sensitive like Sigma re; with the i flag, regex~ ignores case.
-    re_expression: ClassVar[str] = '{field} regex{flag_i} "{regex}"'
+    # regex is case-sensitive like Sigma re. The i flag is part of the translated pattern
+    # (a becomes [aA]): regex~ doesn't ignore the case of character class ranges such as
+    # [a-f] in Elasticsearch 8.x.
+    re_expression: ClassVar[str] = '{field} regex "{regex}"'
     re_flags: ClassVar[Dict[SigmaRegularExpressionFlag, str]] = {
-        SigmaRegularExpressionFlag.IGNORECASE: "~",
+        SigmaRegularExpressionFlag.IGNORECASE: "",
         # m is refused by the translation, s needs no change
         SigmaRegularExpressionFlag.MULTILINE: "",
         SigmaRegularExpressionFlag.DOTALL: "",
     }
-    re_native_ignore_case: ClassVar[bool] = True
+    re_native_ignore_case: ClassVar[bool] = False
     # Character used for escaping in regular expressions
     re_escape_char: ClassVar[str] = "\\"
     # " ends the EQL string; the translated regex writes a literal " as \" (a Lucene operator).
