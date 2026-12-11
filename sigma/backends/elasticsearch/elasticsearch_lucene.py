@@ -16,7 +16,13 @@ from sigma.conditions import (
     ConditionFieldEqualsValueExpression,
     ConditionValueExpression,
 )
-from sigma.types import SigmaCompareExpression, SigmaNull, SigmaFieldReference, SigmaString
+from sigma.types import (
+    SigmaCompareExpression,
+    SigmaExists,
+    SigmaNull,
+    SigmaFieldReference,
+    SigmaString,
+)
 from sigma.exceptions import SigmaFeatureNotSupportedByBackendError
 import sigma
 
@@ -234,6 +240,21 @@ class LuceneBackend(LuceneRegexMixin, TextQueryBackend):
             cond.value, SigmaNull
         )
 
+    @staticmethod
+    def _is_field_not_exists_condition(cond: ConditionItem) -> bool:
+        return (
+            isinstance(cond, ConditionFieldEqualsValueExpression)
+            and isinstance(cond.value, SigmaExists)
+            and not cond.value.exists
+        )
+
+    @staticmethod
+    def _is_negated_field_condition(cond: ConditionItem) -> bool:
+        """Field conditions that are converted into "NOT _exists_:field"."""
+        return LuceneBackend._is_field_null_condition(
+            cond
+        ) or LuceneBackend._is_field_not_exists_condition(cond)
+
     def convert_condition_field_eq_field(
         self, cond: SigmaFieldReference, state: ConversionState
     ) -> Any:
@@ -244,8 +265,11 @@ class LuceneBackend(LuceneRegexMixin, TextQueryBackend):
     def convert_condition_not(
         self, cond: ConditionNOT, state: ConversionState
     ) -> Union[str, DeferredQueryExpression]:
-        """When checking if a field is not null, convert "NOT NOT _exists_:field" to "_exists_:field"."""
-        if LuceneBackend._is_field_null_condition(cond.args[0]):
+        """
+        When negating a null or not-exists check on a field, convert
+        "NOT NOT _exists_:field" to "_exists_:field".
+        """
+        if LuceneBackend._is_negated_field_condition(cond.args[0]):
             return self.field_exists_expression.format(
                 field=self.escape_and_quote_field(cond.args[0].field)
             )
@@ -290,14 +314,14 @@ class LuceneBackend(LuceneRegexMixin, TextQueryBackend):
             return self.convert_condition_or(or_cond, state)
 
     def compare_precedence(self, outer: ConditionItem, inner: ConditionItem) -> bool:
-        """Override precedence check for null field conditions."""
-        if isinstance(inner, ConditionNOT) and LuceneBackend._is_field_null_condition(
+        """Override precedence check for null and not-exists field conditions."""
+        if isinstance(inner, ConditionNOT) and self._is_negated_field_condition(
             inner.args[0]
         ):
             # inner will turn into "_exists_:field", no parentheses needed
             return True
 
-        if LuceneBackend._is_field_null_condition(inner):
+        if self._is_negated_field_condition(inner):
             # inner will turn into "NOT _exists_:field", force parentheses
             return False
 
