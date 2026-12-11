@@ -502,8 +502,48 @@ def test_elasticsearch_exists(lucene_backend: LuceneBackend):
             """
             )
         )
-        == ['_exists_:fieldA AND NOT _exists_:fieldB']
+        == ["_exists_:fieldA AND (NOT _exists_:fieldB)"]
     )
+
+
+def lucene_not_exists_query(lucene_backend: LuceneBackend, condition: str):
+    return lucene_backend.convert(
+        SigmaCollection.from_yaml(
+            f"""
+            title: Test
+            status: test
+            logsource:
+                category: test_category
+                product: test_product
+            detection:
+                sel:
+                    fieldA: valueA
+                not_exists:
+                    fieldB|exists: no
+                condition: {condition}
+        """
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    "condition,expected",
+    [
+        ("not_exists", "NOT _exists_:fieldB"),
+        ("not not_exists", "_exists_:fieldB"),
+        ("sel or not_exists", "fieldA:valueA OR (NOT _exists_:fieldB)"),
+        ("sel and not_exists", "fieldA:valueA AND (NOT _exists_:fieldB)"),
+        ("sel or not not_exists", "fieldA:valueA OR _exists_:fieldB"),
+        (
+            "not (sel or not_exists)",
+            "NOT (fieldA:valueA OR (NOT _exists_:fieldB))",
+        ),
+    ],
+)
+def test_elasticsearch_not_exists_parentheses(
+    lucene_backend: LuceneBackend, condition: str, expected: str
+):
+    assert lucene_not_exists_query(lucene_backend, condition) == [expected]
 
 def test_lucene_reference_query(lucene_backend: LuceneBackend):
     with pytest.raises(

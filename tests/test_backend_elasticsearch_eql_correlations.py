@@ -224,8 +224,79 @@ detection:
     )
 
     assert eql_backend.convert(rule) == [
-        "sequence by SChannelName with maxspan=15m \n [any where EventID==8004]  with runs=35"
+        "sequence by SChannelName with maxspan=15m \n [any where EventID==8004]  with runs=36"
     ]
+
+
+EVENT_COUNT_RULE_TEMPLATE = r"""
+title: Base rule
+name: base_rule
+status: test
+logsource:
+    category: test
+detection:
+    selection:
+        fieldA: value1
+    condition: selection
+---
+title: Multiple occurrences of base event
+status: test
+correlation:
+    type: event_count
+    rules:
+        - base_rule
+    group-by:
+        - fieldC
+    timespan: 15m
+    condition:
+        {op}: {count}
+"""
+
+
+@pytest.mark.parametrize(
+    "op,count,runs",
+    [
+        ("gte", 2, 2),
+        ("gte", 100, 100),
+        ("gt", 1, 2),
+        ("gt", 99, 100),
+    ],
+)
+def test_event_count_correlation_runs_from_operator(
+    eql_backend: EqlBackend, op: str, count: int, runs: int
+):
+    rule = SigmaCollection.from_yaml(
+        EVENT_COUNT_RULE_TEMPLATE.format(op=op, count=count)
+    )
+    assert eql_backend.convert(rule) == [
+        f'sequence by fieldC with maxspan=15m \n [any where fieldA:"value1"]  with runs={runs}'
+    ]
+
+
+@pytest.mark.parametrize("op", ["lt", "lte", "eq", "neq"])
+def test_event_count_correlation_unsupported_operator(eql_backend: EqlBackend, op: str):
+    rule = SigmaCollection.from_yaml(EVENT_COUNT_RULE_TEMPLATE.format(op=op, count=10))
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError, match=f"not {op}"):
+        eql_backend.convert(rule)
+
+
+@pytest.mark.parametrize(
+    "op,count",
+    [
+        ("gte", 1),
+        ("gt", 0),
+        ("gte", 101),
+        ("gt", 100),
+    ],
+)
+def test_event_count_correlation_runs_out_of_range(
+    eql_backend: EqlBackend, op: str, count: int
+):
+    rule = SigmaCollection.from_yaml(
+        EVENT_COUNT_RULE_TEMPLATE.format(op=op, count=count)
+    )
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError, match="2 to 100 runs"):
+        eql_backend.convert(rule)
 
 
 def test_temporal_correlation_rule(eql_backend: EqlBackend):
