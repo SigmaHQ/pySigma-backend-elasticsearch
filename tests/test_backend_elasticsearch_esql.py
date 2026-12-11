@@ -494,6 +494,35 @@ def test_elasticsearch_esql_cidr_query(esql_backend: ESQLBackend):
     )
 
 
+@pytest.mark.parametrize(
+    "modifier,expected",
+    [
+        ("", r's=="line1\nline2\rcr"'),
+        ("|contains", r's like "*line1\nline2\rcr*"'),
+        ("|startswith", r'starts_with(s, "line1\nline2\rcr")'),
+        ("|re", r's rlike ".*(line1\nline2\rcr).*"'),
+    ],
+)
+def test_elasticsearch_esql_line_breaks(esql_backend: ESQLBackend, modifier, expected):
+    """ES|QL rejects raw line breaks in strings, they are written as \\n and \\r."""
+    rule = SigmaCollection.from_yaml(
+        f"""
+            title: Test
+            status: test
+            logsource:
+                category: test_category
+                product: test_product
+            detection:
+                sel:
+                    s{modifier}: "line1\\nline2\\rcr"
+                condition: sel
+        """
+    )
+    assert esql_backend.convert(rule) == [
+        f"from * metadata _id, _index, _version | where {expected}"
+    ]
+
+
 def test_elasticsearch_esql_field_name_with_whitespace(esql_backend: ESQLBackend):
     assert (
         esql_backend.convert(
