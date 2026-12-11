@@ -85,9 +85,20 @@ class EqlBackend(LuceneRegexMixin, TextQueryBackend):
     # Token inserted between field and value (without separator)
     eq_token: ClassVar[str] = ":"
 
-    # Field names that are not plain (dotted) identifiers are quoted with backticks.
+    # Field names that are not plain (dotted) identifiers are quoted with backticks. Each
+    # segment must start with an ASCII letter, _ or @, contain only ASCII letters, digits, _
+    # and @, and must not be an EQL keyword (e.g. event.sequence).
+    eql_keywords: ClassVar[Tuple[str, ...]] = tuple(
+        "and any by false in join like maxspan not null of or regex sample sequence true "
+        "until where with".split()
+    )
     field_quote: ClassVar[str] = "`"
-    field_quote_pattern: ClassVar[Pattern] = re.compile(r"^(?:[^\W\d]|@)[\w.@]*$")
+    field_quote_pattern: ClassVar[Pattern] = re.compile(
+        r"^(?!(?:{kw})(?:\.|$))[A-Za-z_@][A-Za-z0-9_@]*"
+        r"(?:\.(?!(?:{kw})(?:\.|$))[A-Za-z_@][A-Za-z0-9_@]*)*$".replace(
+            "{kw}", "|".join(eql_keywords)
+        )
+    )
     field_quote_pattern_negation: ClassVar[bool] = True
     # A backtick inside a quoted field name is escaped by doubling it.
     field_escape: ClassVar[str] = "`"
