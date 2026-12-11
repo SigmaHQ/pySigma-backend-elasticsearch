@@ -509,6 +509,34 @@ def test_eql_filter_not(eql_backend: EqlBackend):
 
 
 
+@pytest.mark.parametrize(
+    "modifier,expected",
+    [
+        ("", r's:"line1\nline2\ttab\rcr"'),
+        ("|contains", r's:"*line1\nline2\ttab\rcr*"'),
+        ("|cased", r's == "line1\nline2\ttab\rcr"'),
+        ("|re", r's regex ".*(line1\nline2\ttab\rcr).*"'),
+    ],
+)
+def test_eql_control_characters(eql_backend: EqlBackend, modifier, expected):
+    """Line breaks and tabs are written as escape sequences, EQL rejects raw line breaks
+    and a backslash before them."""
+    rule = SigmaCollection.from_yaml(
+        f"""
+            title: Test
+            status: test
+            logsource:
+                category: test_category
+                product: test_product
+            detection:
+                sel:
+                    s{modifier}: "line1\\nline2\\ttab\\rcr"
+                condition: sel
+        """
+    )
+    assert eql_backend.convert(rule) == [f"any where {expected}"]
+
+
 def test_eql_angle_brackets(eql_backend: EqlBackend):
     """Test for DSL output with < or > in the values"""
     rule = SigmaCollection.from_yaml(
