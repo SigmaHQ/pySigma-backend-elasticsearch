@@ -770,7 +770,7 @@ def test_elasticsearch_siemrule_eql(eql_backend: EqlBackend):
             "query": 'any where fieldA:"valueA" and fieldB:"valueB"',
             "filters": [],
         },
-        "rule_type_id": "siem.queryRule",
+        "rule_type_id": "siem.eqlRule",
         "notify_when": "onActiveAlert",
         "actions": [],
     }
@@ -859,7 +859,7 @@ def test_elasticsearch_siemrule_eql_with_threatmodel(eql_backend: EqlBackend):
             "query": 'any where fieldA:"valueA" and fieldB:"valueB"',
             "filters": [],
         },
-        "rule_type_id": "siem.queryRule",
+        "rule_type_id": "siem.eqlRule",
         "notify_when": "onActiveAlert",
         "actions": [],
     }

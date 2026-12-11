@@ -695,7 +695,7 @@ class EqlBackend(LuceneRegexMixin, TextQueryBackend):
                 ),
                 "filters": [],
             },
-            "rule_type_id": "siem.queryRule",
+            "rule_type_id": "siem.eqlRule",
             "notify_when": "onActiveAlert",
             "tags": [f"{n.namespace}-{n.name}" for n in rule.tags],
             "actions": [],
