@@ -450,10 +450,24 @@ class LuceneBackend(LuceneRegexMixin, TextQueryBackend):
                 }
             }
 
-        If no group fields are provided the leaf aggs are returned as-is.
+        Without group fields, the leaf aggs are wrapped in a ``filters``
+        aggregation with a single bucket for all matched events, because a
+        ``bucket_selector`` must sit inside a multi-bucket aggregation::
+
+            {
+                "all_events": {
+                    "filters": {"filters": {"all": {"match_all": {}}}},
+                    "aggs": { ...leaf_aggs... }
+                }
+            }
         """
         if not group_fields:
-            return leaf_aggs
+            return {
+                "all_events": {
+                    "filters": {"filters": {"all": {"match_all": {}}}},
+                    "aggs": leaf_aggs,
+                }
+            }
 
         # Build inside-out: start with the innermost field
         current_aggs = leaf_aggs
