@@ -1,6 +1,9 @@
+import pytest
+
 from sigma.backends.elasticsearch.elasticsearch_esql import ESQLBackend
 from sigma.backends.elasticsearch.elasticsearch_eql import EqlBackend
 from sigma.backends.elasticsearch.elasticsearch_lucene import LuceneBackend
+from sigma.exceptions import SigmaValueError
 from sigma.pipelines.elasticsearch.windows import ecs_windows, ecs_windows_elastic_defend, ecs_windows_old
 from sigma.collection import SigmaCollection
 from sigma.rule import SigmaRule
@@ -406,3 +409,94 @@ def test_ecs_windows_plus_elastic_defend_ecs_field_names():
             "process.executable.caseless:test.exe AND process.parent.executable.caseless:parent.exe AND process.parent.name.caseless:parent.exe AND process.name:test.exe"
         ]
     )
+
+
+def test_ecs_windows_process_hashes():
+    """regression test for https://github.com/SigmaHQ/pySigma-backend-elasticsearch/issues/252"""
+    assert LuceneBackend(ecs_windows()).convert(
+        SigmaCollection.from_yaml(
+            """
+            title: Test
+            status: test
+            logsource:
+                product: windows
+                category: process_creation
+            detection:
+                sel:
+                    Hashes|contains:
+                        - 'IMPHASH=BCCA3C247B619DCD13C8CDFF5F123932'
+                        - 'SHA256=ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789'
+                condition: sel
+        """
+        )
+    ) == [
+        "process.pe.imphash:bcca3c247b619dcd13c8cdff5f123932 OR process.hash.sha256:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+    ]
+
+
+@pytest.mark.parametrize("category", ["create_stream_hash", "image_load", "driver_load"])
+def test_ecs_windows_file_hashes(category):
+    assert LuceneBackend(ecs_windows()).convert(
+        SigmaCollection.from_yaml(
+            f"""
+            title: Test
+            status: test
+            logsource:
+                product: windows
+                category: {category}
+            detection:
+                sel:
+                    Hash|contains:
+                        - 'SHA1=ABCDEF0123456789ABCDEF0123456789ABCDEF01'
+                        - 'IMPHASH=BCCA3C247B619DCD13C8CDFF5F123932'
+                condition: sel
+        """
+        )
+    ) == [
+        "file.hash.sha1:abcdef0123456789abcdef0123456789abcdef01 OR file.pe.imphash:bcca3c247b619dcd13c8cdff5f123932"
+    ]
+
+
+def test_ecs_windows_hashes_presence():
+    """``Hash|contains: 'IMPHASH='`` becomes a wildcard on the per-algorithm field."""
+    assert LuceneBackend(ecs_windows()).convert(
+        SigmaCollection.from_yaml(
+            """
+            title: Test
+            status: test
+            logsource:
+                product: windows
+                category: create_stream_hash
+            detection:
+                sel:
+                    Hash|contains: 'IMPHASH='
+                condition: sel
+        """
+        )
+    ) == ["file.pe.imphash:*"]
+
+
+@pytest.mark.parametrize(
+    "hashes",
+    [
+        "'[a-f0-9]{64}'",
+        "'SHA256=ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789,MD5=ABCDEF0123456789ABCDEF0123456789'",
+    ],
+)
+def test_ecs_windows_invalid_hashes_raise(hashes):
+    with pytest.raises(SigmaValueError):
+        LuceneBackend(ecs_windows()).convert(
+            SigmaCollection.from_yaml(
+                f"""
+            title: Test
+            status: test
+            logsource:
+                product: windows
+                category: process_creation
+            detection:
+                sel:
+                    Hashes|contains: {hashes}
+                condition: sel
+        """
+            )
+        )
