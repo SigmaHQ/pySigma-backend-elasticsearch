@@ -19,6 +19,7 @@ from sigma.correlations import (
     SigmaCorrelationRule,
     SigmaCorrelationCondition,
     SigmaCorrelationConditionOperator,
+    SigmaCorrelationTimespan,
 )
 from sigma.conversion.base import TextQueryBackend
 from sigma.backends.elasticsearch.lucene_regex import LuceneRegexMixin
@@ -29,6 +30,7 @@ from sigma.conditions import (
     ConditionOR,
     ConditionNOT,
     ConditionFieldEqualsValueExpression,
+    ConditionValueExpression,
 )
 from sigma.types import (
     CompareOperators,
@@ -196,24 +198,15 @@ class EqlBackend(LuceneRegexMixin, TextQueryBackend):
         # "sample": "sample {condition} \n [{search}] {aggregate}",
     }
 
-    temporal_correlation_query: ClassVar[Dict[str, str]] = {
-        "sequence": "sample {groupby} \n {search} "
-    }
     temporal_ordered_correlation_query: ClassVar[Dict[str, str]] = {
         "sequence": "sequence {groupby} with maxspan={timespan} \n {search} {aggregate} {condition}"
     }
 
-    temporal_aggregation_expression: ClassVar[Dict[str, str]] = {
-        "sequence": "by {field}",
-    }
     temporal_ordered_aggregation_expression: ClassVar[Dict[str, str]] = {
         "sequence": "by {field}"
     }
     event_count_aggregation_expression: ClassVar[Dict[str, str]] = {"sequence": ""}
     event_count_condition_expression: ClassVar[Dict[str, str]] = {
-        "sequence": "with runs={count}"
-    }
-    temporal_condition_expression: ClassVar[Dict[str, str]] = {
         "sequence": "with runs={count}"
     }
     temporal_ordered_condition_expression: ClassVar[Dict[str, str]] = {
@@ -228,11 +221,7 @@ class EqlBackend(LuceneRegexMixin, TextQueryBackend):
     groupby_field_expression: ClassVar[Dict[str, str]] = {"sequence": "{field}"}
     groupby_field_expression_joiner: ClassVar[Dict[str, str]] = {"sequence": ", "}
 
-    # Value not bound to a field
-    # Expression for string value not bound to a field as format string with placeholder {value}
-    unbound_value_str_expression: ClassVar[str] = "{value}"
-    # Expression for number value not bound to a field as format string with placeholder {value}
-    unbound_value_num_expression: ClassVar[str] = "{value}"
+    # Values not bound to a field (keywords) are rejected, see convert_condition_val_str.
 
     def __init__(
         self,
@@ -286,6 +275,56 @@ class EqlBackend(LuceneRegexMixin, TextQueryBackend):
         return isinstance(cond, ConditionFieldEqualsValueExpression) and isinstance(
             cond.value, SigmaNull
         )
+
+    def _reject_keyword(self, cond: ConditionValueExpression) -> None:
+        raise SigmaFeatureNotSupportedByBackendError(
+            "Keyword (unbound value) searches are not supported by the EQL backend: EQL has no "
+            "full-text search, a bare string is not a valid condition.",
+            source=cond.source,
+        )
+
+    def convert_condition_val_str(
+        self, cond: ConditionValueExpression, state: ConversionState
+    ) -> str:
+        self._reject_keyword(cond)
+
+    def convert_condition_val_num(
+        self, cond: ConditionValueExpression, state: ConversionState
+    ) -> str:
+        self._reject_keyword(cond)
+
+    def convert_condition_val_re(
+        self, cond: ConditionValueExpression, state: ConversionState
+    ) -> str:
+        self._reject_keyword(cond)
+
+    def convert_correlation_temporal_rule(
+        self,
+        rule: SigmaCorrelationRule,
+        output_format: Optional[str] = None,
+        method: str = "default",
+    ) -> List[str]:
+        """Unordered temporal correlations have no valid EQL equivalent: a sequence enforces the
+        order, and a sample has no time window (maxspan) and requires a join key."""
+        raise SigmaFeatureNotSupportedByBackendError(
+            "Temporal correlation rules are not supported by the EQL backend: EQL samples have no "
+            "time window. Use temporal_ordered (EQL sequence) if the order of events is known.",
+            source=rule.source,
+        )
+
+    def convert_timespan(
+        self,
+        timespan: SigmaCorrelationTimespan,
+        output_format: Optional[str] = None,
+        method: Optional[str] = None,
+    ) -> str:
+        """EQL maxspan only accepts the units ms, s, m, h and d. Weeks are converted to days,
+        months and years (no fixed length) to seconds as defined by pySigma."""
+        if timespan.unit in ("s", "m", "h", "d"):
+            return f"{timespan.count}{timespan.unit}"
+        if timespan.unit == "w":
+            return f"{timespan.count * 7}d"
+        return f"{timespan.seconds}s"
 
     def is_ip(self, value: ConditionFieldEqualsValueExpression) -> bool:
         try:
