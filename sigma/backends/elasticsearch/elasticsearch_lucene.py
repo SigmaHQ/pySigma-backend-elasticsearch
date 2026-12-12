@@ -25,6 +25,7 @@ from sigma.types import (
 )
 from sigma.exceptions import SigmaFeatureNotSupportedByBackendError
 import sigma
+from sigma.backends.elasticsearch.attack import attack_threat_model
 
 
 class LuceneBackend(LuceneRegexMixin, TextQueryBackend):
@@ -642,72 +643,12 @@ class LuceneBackend(LuceneRegexMixin, TextQueryBackend):
         )
 
     def finalize_output_threat_model(self, tags: List[SigmaRuleTag]) -> Iterable[Dict]:
-        from sigma.data.mitre_attack import mitre_attack_tactics, mitre_attack_techniques
-        
+        threats = attack_threat_model(tags)
         attack_tags = [t for t in tags if t.namespace == "attack"]
-        if not len(attack_tags) >= 2:
-            return []
-
-        techniques = [
-            tag.name.upper() for tag in attack_tags if re.match(r"[tT]\d{4}", tag.name)
-        ]
-        tactics = [
-            tag.name.lower()
-            for tag in attack_tags
-            if not re.match(r"[tT]\d{4}", tag.name)
-        ]
-
-        for tactic, technique in zip(tactics, techniques):
-            if (
-                not tactic or not technique
-            ):  # Only add threat if tactic and technique is known
-                continue
-
-            try:
-                if "." in technique:  # Contains reference to Mitre Att&ck subtechnique
-                    sub_technique = technique
-                    technique = technique[0:5]
-                    sub_technique_name = mitre_attack_techniques[sub_technique]
-
-                    sub_techniques = [
-                        {
-                            "id": sub_technique,
-                            "reference": f"https://attack.mitre.org/techniques/{sub_technique.replace('.', '/')}",
-                            "name": sub_technique_name,
-                        }
-                    ]
-                else:
-                    sub_techniques = []
-
-                tactic_id = [
-                    id
-                    for (id, name) in mitre_attack_tactics.items()
-                    if name == tactic.replace("_", "-")
-                ][0]
-                technique_name = mitre_attack_techniques[technique]
-            except (IndexError, KeyError):
-                # Occurs when Sigma Mitre Att&ck list is out of date
-                continue
-
-            yield {
-                "tactic": {
-                    "id": tactic_id,
-                    "reference": f"https://attack.mitre.org/tactics/{tactic_id}",
-                    "name": tactic.title().replace("_", " "),
-                },
-                "framework": "MITRE ATT&CK",
-                "technique": [
-                    {
-                        "id": technique,
-                        "reference": f"https://attack.mitre.org/techniques/{technique}",
-                        "name": technique_name,
-                        "subtechnique": sub_techniques,
-                    }
-                ],
-            }
-
-        for tag in attack_tags:
-            tags.remove(tag)
+        if len(attack_tags) >= 2:
+            for tag in attack_tags:
+                tags.remove(tag)
+        return threats
 
     def finalize_query_dsl_lucene(
         self, rule: SigmaRule, query: Union[str, Dict], index: int, state: ConversionState
