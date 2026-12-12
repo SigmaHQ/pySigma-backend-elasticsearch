@@ -19,6 +19,7 @@ from sigma.correlations import (
     SigmaCorrelationRule,
     SigmaCorrelationCondition,
     SigmaCorrelationConditionOperator,
+    SigmaCorrelationTimespan,
 )
 from sigma.conversion.base import TextQueryBackend
 from sigma.backends.elasticsearch.lucene_regex import LuceneRegexMixin
@@ -286,6 +287,20 @@ class EqlBackend(LuceneRegexMixin, TextQueryBackend):
         return isinstance(cond, ConditionFieldEqualsValueExpression) and isinstance(
             cond.value, SigmaNull
         )
+
+    def convert_timespan(
+        self,
+        timespan: SigmaCorrelationTimespan,
+        output_format: Optional[str] = None,
+        method: Optional[str] = None,
+    ) -> str:
+        """EQL maxspan only accepts the units ms, s, m, h and d. Weeks are converted to days,
+        months and years (no fixed length) to seconds as defined by pySigma."""
+        if timespan.unit in ("s", "m", "h", "d"):
+            return f"{timespan.count}{timespan.unit}"
+        if timespan.unit == "w":
+            return f"{timespan.count * 7}d"
+        return f"{timespan.seconds}s"
 
     def is_ip(self, value: ConditionFieldEqualsValueExpression) -> bool:
         try:
