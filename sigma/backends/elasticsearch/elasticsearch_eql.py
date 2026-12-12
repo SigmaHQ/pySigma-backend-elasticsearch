@@ -30,6 +30,7 @@ from sigma.conditions import (
     ConditionOR,
     ConditionNOT,
     ConditionFieldEqualsValueExpression,
+    ConditionValueExpression,
 )
 from sigma.types import (
     CompareOperators,
@@ -220,11 +221,7 @@ class EqlBackend(LuceneRegexMixin, TextQueryBackend):
     groupby_field_expression: ClassVar[Dict[str, str]] = {"sequence": "{field}"}
     groupby_field_expression_joiner: ClassVar[Dict[str, str]] = {"sequence": ", "}
 
-    # Value not bound to a field
-    # Expression for string value not bound to a field as format string with placeholder {value}
-    unbound_value_str_expression: ClassVar[str] = "{value}"
-    # Expression for number value not bound to a field as format string with placeholder {value}
-    unbound_value_num_expression: ClassVar[str] = "{value}"
+    # Values not bound to a field (keywords) are rejected, see convert_condition_val_str.
 
     def __init__(
         self,
@@ -278,6 +275,28 @@ class EqlBackend(LuceneRegexMixin, TextQueryBackend):
         return isinstance(cond, ConditionFieldEqualsValueExpression) and isinstance(
             cond.value, SigmaNull
         )
+
+    def _reject_keyword(self, cond: ConditionValueExpression) -> None:
+        raise SigmaFeatureNotSupportedByBackendError(
+            "Keyword (unbound value) searches are not supported by the EQL backend: EQL has no "
+            "full-text search, a bare string is not a valid condition.",
+            source=cond.source,
+        )
+
+    def convert_condition_val_str(
+        self, cond: ConditionValueExpression, state: ConversionState
+    ) -> str:
+        self._reject_keyword(cond)
+
+    def convert_condition_val_num(
+        self, cond: ConditionValueExpression, state: ConversionState
+    ) -> str:
+        self._reject_keyword(cond)
+
+    def convert_condition_val_re(
+        self, cond: ConditionValueExpression, state: ConversionState
+    ) -> str:
+        self._reject_keyword(cond)
 
     def convert_correlation_temporal_rule(
         self,
