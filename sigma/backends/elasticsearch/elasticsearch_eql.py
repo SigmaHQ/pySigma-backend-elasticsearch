@@ -15,7 +15,12 @@ from typing import (
 
 from sigma.conversion.state import ConversionState
 from sigma.rule import SigmaRule, SigmaRuleTag
-from sigma.correlations import SigmaCorrelationRule
+from sigma.correlations import (
+    SigmaCorrelationRule,
+    SigmaCorrelationCondition,
+    SigmaCorrelationConditionOperator,
+    SigmaCorrelationTimespan,
+)
 from sigma.conversion.base import TextQueryBackend
 from sigma.backends.elasticsearch.lucene_regex import LuceneRegexMixin
 from sigma.conversion.deferred import DeferredQueryExpression
@@ -193,16 +198,10 @@ class EqlBackend(LuceneRegexMixin, TextQueryBackend):
         # "sample": "sample {condition} \n [{search}] {aggregate}",
     }
 
-    temporal_correlation_query: ClassVar[Dict[str, str]] = {
-        "sequence": "sample {groupby} \n {search} "
-    }
     temporal_ordered_correlation_query: ClassVar[Dict[str, str]] = {
         "sequence": "sequence {groupby} with maxspan={timespan} \n {search} {aggregate} {condition}"
     }
 
-    temporal_aggregation_expression: ClassVar[Dict[str, str]] = {
-        "sequence": "by {field}",
-    }
     temporal_ordered_aggregation_expression: ClassVar[Dict[str, str]] = {
         "sequence": "by {field}"
     }
@@ -210,12 +209,13 @@ class EqlBackend(LuceneRegexMixin, TextQueryBackend):
     event_count_condition_expression: ClassVar[Dict[str, str]] = {
         "sequence": "with runs={count}"
     }
-    temporal_condition_expression: ClassVar[Dict[str, str]] = {
-        "sequence": "with runs={count}"
-    }
     temporal_ordered_condition_expression: ClassVar[Dict[str, str]] = {
         "sequence": "with runs={count}"
     }
+    # Bounds of the EQL "with runs" value. Elasticsearch accepts 1 to 100, but a sequence needs
+    # at least two items, so a single repeated item needs at least two runs.
+    event_count_runs_min: ClassVar[int] = 2
+    event_count_runs_max: ClassVar[int] = 100
     groupby_expression_nofield: ClassVar = {"sequence": ""}
     groupby_expression: ClassVar[Dict[str, str]] = {"sequence": "by {fields}"}
     groupby_field_expression: ClassVar[Dict[str, str]] = {"sequence": "{field}"}
@@ -297,6 +297,34 @@ class EqlBackend(LuceneRegexMixin, TextQueryBackend):
         self, cond: ConditionValueExpression, state: ConversionState
     ) -> str:
         self._reject_keyword(cond)
+
+    def convert_correlation_temporal_rule(
+        self,
+        rule: SigmaCorrelationRule,
+        output_format: Optional[str] = None,
+        method: str = "default",
+    ) -> List[str]:
+        """Unordered temporal correlations have no valid EQL equivalent: a sequence enforces the
+        order, and a sample has no time window (maxspan) and requires a join key."""
+        raise SigmaFeatureNotSupportedByBackendError(
+            "Temporal correlation rules are not supported by the EQL backend: EQL samples have no "
+            "time window. Use temporal_ordered (EQL sequence) if the order of events is known.",
+            source=rule.source,
+        )
+
+    def convert_timespan(
+        self,
+        timespan: SigmaCorrelationTimespan,
+        output_format: Optional[str] = None,
+        method: Optional[str] = None,
+    ) -> str:
+        """EQL maxspan only accepts the units ms, s, m, h and d. Weeks are converted to days,
+        months and years (no fixed length) to seconds as defined by pySigma."""
+        if timespan.unit in ("s", "m", "h", "d"):
+            return f"{timespan.count}{timespan.unit}"
+        if timespan.unit == "w":
+            return f"{timespan.count * 7}d"
+        return f"{timespan.seconds}s"
 
     def is_ip(self, value: ConditionFieldEqualsValueExpression) -> bool:
         try:
@@ -442,6 +470,48 @@ class EqlBackend(LuceneRegexMixin, TextQueryBackend):
             field=self.escape_and_quote_field(cond.field),
             network=network.network_address,
             prefixlen=network.prefixlen,
+        )
+
+    def convert_correlation_condition_from_template(
+        self,
+        cond: Any,
+        referenced_rules: Any,
+        correlation_type: Any,
+        method: str,
+    ) -> str:
+        """
+        EQL expresses an event count only as "with runs=n", which matches n consecutive events,
+        i.e. "at least n". Map the Sigma condition operator to a runs value and reject operators
+        and counts that "with runs" cannot express, instead of silently ignoring the operator.
+        """
+        if correlation_type != "event_count":
+            return super().convert_correlation_condition_from_template(
+                cond, referenced_rules, correlation_type, method
+            )
+
+        if not isinstance(cond, SigmaCorrelationCondition):
+            raise SigmaFeatureNotSupportedByBackendError(
+                "Extended event_count correlation conditions are not supported by the EQL backend."
+            )
+        if cond.op == SigmaCorrelationConditionOperator.GTE:
+            runs = cond.count
+        elif cond.op == SigmaCorrelationConditionOperator.GT:
+            runs = cond.count + 1
+        else:
+            raise SigmaFeatureNotSupportedByBackendError(
+                f"The EQL backend supports only the gte and gt operators in event_count correlation "
+                f"conditions, not {cond.op.name.lower()}."
+            )
+        if not self.event_count_runs_min <= runs <= self.event_count_runs_max:
+            raise SigmaFeatureNotSupportedByBackendError(
+                f"The EQL backend requires event_count correlation conditions that result in "
+                f"{self.event_count_runs_min} to {self.event_count_runs_max} runs, "
+                f"the condition results in {runs}."
+            )
+
+        return self._format_template(
+            self.event_count_condition_expression[method],
+            count=runs,
         )
 
     def compare_precedence(self, outer: ConditionItem, inner: ConditionItem) -> bool:
