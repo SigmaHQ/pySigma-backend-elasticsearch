@@ -42,12 +42,13 @@ correlation:
     ]
 
 
-def test_temporal_correlation_rule_stats_query(eql_backend):
-    # Rule differs from cookie cutter template, 'aliases' key removed as not supported by EQL.
-    # EQL does not support timespans when events are un-ordered.
+@pytest.mark.parametrize("group_by", ["\n    group-by:\n        - fieldC", ""])
+def test_temporal_correlation_rule_stats_query(eql_backend, group_by):
+    # EQL samples (unordered) have no maxspan and require a join key, a sequence enforces the
+    # order. Temporal correlations are rejected instead of dropping the time window.
     # See: https://www.elastic.co/docs/reference/query-languages/eql/eql-syntax#eql-samples
     correlation_rule = SigmaCollection.from_yaml(
-        r"""
+        f"""
 title: Base rule 1
 name: base_rule_1
 status: test
@@ -76,16 +77,14 @@ correlation:
     type: temporal
     rules:
         - base_rule_1
-        - base_rule_2
-    group-by:
-        - fieldC
+        - base_rule_2{group_by}
     timespan: 15m
-""" 
-        )
-    assert(eql_backend.convert(correlation_rule) == [
-        """sample by fieldC \n [any where fieldA:"value1" and fieldB:"value2"] \n [any where fieldA:"value3" and fieldB:"value4"] """
-    ]
+"""
     )
+    with pytest.raises(
+        SigmaFeatureNotSupportedByBackendError, match="Temporal correlation rules are not supported"
+    ):
+        eql_backend.convert(correlation_rule)
 
 def test_temporal_ordered_correlation_rule_stats_query(eql_backend):
     # Rule differs from cookie cutter template, 'aliases' key removed as not supported by EQL.
@@ -342,9 +341,8 @@ detection:
         """
     )
 
-    assert eql_backend.convert(rule) == [
-        'sample by user.name, host.ip \n [any where process.command_line:"*git.exe*"] \n [any where process.command_line:"*conhost.exe*"] '
-    ]
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError):
+        eql_backend.convert(rule)
 
 
 def test_temporal_ordered_correlation_rule(eql_backend: EqlBackend):
