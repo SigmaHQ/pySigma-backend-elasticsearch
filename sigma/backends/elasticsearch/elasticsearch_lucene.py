@@ -729,9 +729,21 @@ class LuceneBackend(LuceneRegexMixin, TextQueryBackend):
     def finalize_output_dsl_lucene(self, queries: List[Dict]) -> List[Dict]:
         return list(queries)
 
+    def _reject_correlation_rule(self, rule, output_format: str) -> None:
+        """
+        Correlation rules are converted into a query DSL body with aggregations. The rule and
+        saved search formats embed a Lucene query string, so they can't carry it.
+        """
+        if isinstance(rule, SigmaCorrelationRule):
+            raise SigmaFeatureNotSupportedByBackendError(
+                f"Correlation rules are not supported by the output format '{output_format}'. "
+                "Use the output format 'dsl_lucene' instead."
+            )
+
     def finalize_query_kibana_ndjson(
         self, rule: SigmaRule, query: str, index: int, state: ConversionState
     ) -> Dict:
+        self._reject_correlation_rule(rule, "kibana_ndjson")
         # TODO: implement the per-query output for the output format kibana here. Usually, the
         # generated query is embedded into a template, e.g. a JSON format with additional
         # information from the Sigma rule.
@@ -798,6 +810,7 @@ class LuceneBackend(LuceneRegexMixin, TextQueryBackend):
         If you want to have a nice importable NDJSON File for the Security Rule importer
         use pySigma Format 'siem_rule_ndjson' instead.
         """
+        self._reject_correlation_rule(rule, "siem_rule")
 
         siem_rule = {
             "name": f"SIGMA - {rule.title}",
@@ -875,6 +888,7 @@ class LuceneBackend(LuceneRegexMixin, TextQueryBackend):
 
         https://www.elastic.co/guide/en/security/8.6/rules-ui-management.html#import-export-rules-ui
         """
+        self._reject_correlation_rule(rule, "siem_rule_ndjson")
 
         siem_rule = {
             "id": str(rule.id),
