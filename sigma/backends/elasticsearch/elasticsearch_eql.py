@@ -15,7 +15,12 @@ from typing import (
 
 from sigma.conversion.state import ConversionState
 from sigma.rule import SigmaRule, SigmaRuleTag
-from sigma.correlations import SigmaCorrelationRule, SigmaCorrelationTimespan
+from sigma.correlations import (
+    SigmaCorrelationRule,
+    SigmaCorrelationCondition,
+    SigmaCorrelationConditionOperator,
+    SigmaCorrelationTimespan,
+)
 from sigma.conversion.base import TextQueryBackend
 from sigma.backends.elasticsearch.lucene_regex import LuceneRegexMixin
 from sigma.conversion.deferred import DeferredQueryExpression
@@ -215,6 +220,10 @@ class EqlBackend(LuceneRegexMixin, TextQueryBackend):
     temporal_ordered_condition_expression: ClassVar[Dict[str, str]] = {
         "sequence": "with runs={count}"
     }
+    # Bounds of the EQL "with runs" value. Elasticsearch accepts 1 to 100, but a sequence needs
+    # at least two items, so a single repeated item needs at least two runs.
+    event_count_runs_min: ClassVar[int] = 2
+    event_count_runs_max: ClassVar[int] = 100
     groupby_expression_nofield: ClassVar = {"sequence": ""}
     groupby_expression: ClassVar[Dict[str, str]] = {"sequence": "by {fields}"}
     groupby_field_expression: ClassVar[Dict[str, str]] = {"sequence": "{field}"}
@@ -437,6 +446,48 @@ class EqlBackend(LuceneRegexMixin, TextQueryBackend):
             field=self.escape_and_quote_field(cond.field),
             network=network.network_address,
             prefixlen=network.prefixlen,
+        )
+
+    def convert_correlation_condition_from_template(
+        self,
+        cond: Any,
+        referenced_rules: Any,
+        correlation_type: Any,
+        method: str,
+    ) -> str:
+        """
+        EQL expresses an event count only as "with runs=n", which matches n consecutive events,
+        i.e. "at least n". Map the Sigma condition operator to a runs value and reject operators
+        and counts that "with runs" cannot express, instead of silently ignoring the operator.
+        """
+        if correlation_type != "event_count":
+            return super().convert_correlation_condition_from_template(
+                cond, referenced_rules, correlation_type, method
+            )
+
+        if not isinstance(cond, SigmaCorrelationCondition):
+            raise SigmaFeatureNotSupportedByBackendError(
+                "Extended event_count correlation conditions are not supported by the EQL backend."
+            )
+        if cond.op == SigmaCorrelationConditionOperator.GTE:
+            runs = cond.count
+        elif cond.op == SigmaCorrelationConditionOperator.GT:
+            runs = cond.count + 1
+        else:
+            raise SigmaFeatureNotSupportedByBackendError(
+                f"The EQL backend supports only the gte and gt operators in event_count correlation "
+                f"conditions, not {cond.op.name.lower()}."
+            )
+        if not self.event_count_runs_min <= runs <= self.event_count_runs_max:
+            raise SigmaFeatureNotSupportedByBackendError(
+                f"The EQL backend requires event_count correlation conditions that result in "
+                f"{self.event_count_runs_min} to {self.event_count_runs_max} runs, "
+                f"the condition results in {runs}."
+            )
+
+        return self._format_template(
+            self.event_count_condition_expression[method],
+            count=runs,
         )
 
     def compare_precedence(self, outer: ConditionItem, inner: ConditionItem) -> bool:
