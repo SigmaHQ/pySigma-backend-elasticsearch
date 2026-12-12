@@ -227,7 +227,10 @@ correlation:
 
 
 def test_event_count_no_groupby(lucene_backend: LuceneBackend):
-    """event_count without group-by produces bucket_selector directly."""
+    """event_count without group-by wraps the bucket_selector in a single-bucket filters agg.
+
+    Elasticsearch rejects a bucket_selector at the top level of aggs.
+    """
     rule = SigmaCollection.from_yaml(
         r"""
 title: Base rule
@@ -254,8 +257,63 @@ correlation:
     result = lucene_backend.convert(rule, output_format="dsl_lucene")
     body = result[0]
 
-    # No terms aggregation, just the bucket_selector at root
-    assert "count_check" in body["aggs"]
+    assert "count_check" not in body["aggs"]
+    assert body["aggs"] == {
+        "all_events": {
+            "filters": {"filters": {"all": {"match_all": {}}}},
+            "aggs": {
+                "count_check": {
+                    "bucket_selector": {
+                        "buckets_path": {"count": "_count"},
+                        "script": "params.count >= 100",
+                    }
+                }
+            },
+        }
+    }
+
+
+def test_value_count_no_groupby(lucene_backend: LuceneBackend):
+    """value_count without group-by wraps cardinality and bucket_selector in a filters agg."""
+    rule = SigmaCollection.from_yaml(
+        r"""
+title: Base rule
+name: base_rule
+status: test
+logsource:
+    category: test
+detection:
+    selection:
+        fieldA: value1
+    condition: selection
+---
+title: Value count no group
+status: test
+correlation:
+    type: value_count
+    rules:
+        - base_rule
+    timespan: 5m
+    condition:
+        field: user.name
+        gte: 10
+        """
+    )
+    body = lucene_backend.convert(rule, output_format="dsl_lucene")[0]
+    assert body["aggs"] == {
+        "all_events": {
+            "filters": {"filters": {"all": {"match_all": {}}}},
+            "aggs": {
+                "distinct_values": {"cardinality": {"field": "user.name"}},
+                "count_check": {
+                    "bucket_selector": {
+                        "buckets_path": {"count": "distinct_values"},
+                        "script": "params.count >= 10",
+                    }
+                },
+            },
+        }
+    }
 
 
 def test_event_count_default_output(lucene_backend: LuceneBackend):
