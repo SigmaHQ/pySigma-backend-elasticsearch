@@ -661,3 +661,58 @@ correlation:
     )
     with pytest.raises(SigmaFeatureNotSupportedByBackendError):
         elastalert_backend.convert(correlation_rule)
+
+
+ELASTALERT_TIMESPAN_RULE = """
+title: Base rule
+name: base_rule
+status: test
+logsource:
+    category: test
+detection:
+    selection:
+        fieldA: value1
+    condition: selection
+---
+title: Timespan
+status: test
+correlation:
+    type: {type}
+    rules:
+        - base_rule
+    timespan: {timespan}
+    condition:
+        {condition}
+"""
+
+
+@pytest.mark.parametrize(
+    "timespan,expected",
+    [
+        ("30s", {"seconds": 30}),
+        ("2w", {"weeks": 2}),
+        # timedelta has no months/years: converted to seconds (pySigma: 1M = 2629746s)
+        ("1M", {"seconds": 2629746}),
+        ("2y", {"seconds": 63113904}),
+    ],
+)
+@pytest.mark.parametrize(
+    "type,condition,key",
+    [
+        ("event_count", "gte: 10", "timeframe"),
+        ("value_count", "field: fieldB\n        gte: 10", "buffer_time"),
+    ],
+)
+def test_elastalert_correlation_timespan_units(
+    elastalert_backend: ElastalertBackend, timespan, expected, type, condition, key
+):
+    import datetime
+    import yaml
+
+    rule = SigmaCollection.from_yaml(
+        ELASTALERT_TIMESPAN_RULE.format(type=type, timespan=timespan, condition=condition)
+    )
+    result = yaml.safe_load(elastalert_backend.convert(rule)[0])
+    assert result[key] == expected
+    # ElastAlert builds a datetime.timedelta from this dict.
+    datetime.timedelta(**result[key])

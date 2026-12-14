@@ -238,7 +238,7 @@ def test_esql_field_name_quoting(field, expected):
     condition: sel"""
             )
         )
-        == [f'from * metadata _id, _index, _version | where {expected}=="value"']
+        == [f'from * metadata _id, _index, _version | where to_lower({expected})=="value"']
     )
 
 
@@ -307,7 +307,7 @@ correlation:
             )
         )
         == [
-            'from * metadata _id, _index, _version | where fieldA=="value1"\n'
+            'from * metadata _id, _index, _version | where to_lower(fieldA)=="value1"\n'
             "| eval timebucket=date_trunc(5minutes, @timestamp) | stats "
             "value_count=count_distinct(`d``) | eval v=1 | stats u=count_distinct(``h`), "
             "`e`` | eval y=1 | stats z=count() by ``f`=values(`e`` | eval y=1 | stats z=count() by ``f`) "
