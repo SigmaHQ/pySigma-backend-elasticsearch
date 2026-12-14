@@ -17,6 +17,7 @@ from sigma.conditions import (
     ConditionValueExpression,
 )
 from sigma.types import (
+    SpecialChars,
     SigmaCompareExpression,
     SigmaExists,
     SigmaNull,
@@ -24,6 +25,10 @@ from sigma.types import (
     SigmaString,
 )
 from sigma.exceptions import SigmaFeatureNotSupportedByBackendError
+from sigma.pipelines.elasticsearch.transformations import (
+    ELASTIC_ANALYZED_TYPES,
+    get_elastic_field_type,
+)
 import sigma
 
 
@@ -359,6 +364,106 @@ class LuceneBackend(LuceneRegexMixin, TextQueryBackend):
             value=converted,
             regex=self.convert_value_re(cond.value.to_regex(self.add_escaped_re), state),
         )
+
+    # ------------------------------------------------------------------
+    # Analyzed (text) fields, declared with the set_elastic_type transformation
+    # ------------------------------------------------------------------
+
+    # A literal part of a value with wildcards that an analyzer keeps as one term, so that it can
+    # be used in a wildcard query (e.g. "cmd.exe" in "*cmd.exe*").
+    analyzed_term_pattern: ClassVar[Pattern] = re.compile(r"[\w.]*\w[\w.]*")
+
+    def _is_analyzed_field(self, field: Optional[str], state: ConversionState) -> bool:
+        return get_elastic_field_type(field, state) in ELASTIC_ANALYZED_TYPES
+
+    def convert_value_str_analyzed(self, s: SigmaString, state: ConversionState) -> str:
+        """
+        Convert a string value for a field of an analyzed type (text, match_only_text).
+
+        The value of such a field is split into terms at index time, so a value matches the
+        terms in the order of the value with a phrase query. Literal parts of a value with
+        wildcards that are a single term are matched with wildcard queries, all other literal
+        parts with phrase queries; all parts must match. This approximates the Sigma semantics,
+        e.g. a phrase also matches if the field contains further terms before or after it.
+        """
+        if not all(isinstance(part, (str, SpecialChars)) for part in s.s):
+            return super().convert_value_str(s, state)
+
+        if not s.contains_special():
+            return self._phrase("".join(s.s))
+
+        # Split the value at multi-character wildcards, which can span several terms.
+        segments: List[List[Union[str, SpecialChars]]] = [[]]
+        for part in s.s:
+            if part == SpecialChars.WILDCARD_MULTI:
+                segments.append([])
+            else:
+                segments[-1].append(part)
+
+        queries: List[str] = []
+        last = len(segments) - 1
+        for i, segment in enumerate(segments):
+            literals = [part for part in segment if isinstance(part, str)]
+            if not literals:  # empty or only single-character wildcards
+                continue
+            if all(self.analyzed_term_pattern.fullmatch(part) for part in literals):
+                # a single term: wildcard query with the wildcards around and inside it
+                queries.append(
+                    (self.wildcard_multi if i > 0 else "")
+                    + "".join(
+                        part if isinstance(part, str) else self.wildcard_single
+                        for part in segment
+                    )
+                    + (self.wildcard_multi if i < last else "")
+                )
+            else:
+                # several terms: phrase query, parts without any term would match nothing
+                queries.extend(self._phrase(part) for part in literals if re.search(r"\w", part))
+
+        if not queries:  # only wildcards and separators: any value
+            return self.wildcard_multi
+        if len(queries) == 1:
+            return queries[0]
+        return self.group_expression.format(
+            expr=(self.token_separator + self.and_token + self.token_separator).join(queries)
+        )
+
+    def _phrase(self, value: str) -> str:
+        """Phrase query: only the quote and the escape character are special inside quotes."""
+        escaped = value.replace(self.escape_char, self.escape_char * 2).replace(
+            self.str_quote, self.escape_char + self.str_quote
+        )
+        return self.str_quote + escaped + self.str_quote
+
+    def convert_condition_field_eq_val_str(
+        self, cond: ConditionFieldEqualsValueExpression, state: ConversionState
+    ) -> Union[str, DeferredQueryExpression]:
+        if self._is_analyzed_field(cond.field, state):
+            return self.eq_expression.format(
+                field=self.escape_and_quote_field(cond.field),
+                value=self.convert_value_str_analyzed(cond.value, state),
+                backend=self,
+            )
+        return super().convert_condition_field_eq_val_str(cond, state)
+
+    def convert_condition_as_in_expression(
+        self, cond: Union[ConditionOR, ConditionAND], state: ConversionState
+    ) -> Union[str, DeferredQueryExpression]:
+        field = cond.args[0].field
+        if self._is_analyzed_field(field, state):
+            return self.field_in_list_expression.format(
+                field=self.escape_and_quote_field(field),
+                op=self.or_in_operator,
+                list=self.list_separator.join(
+                    (
+                        self.convert_value_str_analyzed(arg.value, state)
+                        if isinstance(arg.value, SigmaString)
+                        else str(arg.value)
+                    )
+                    for arg in cond.args
+                ),
+            )
+        return super().convert_condition_as_in_expression(cond, state)
 
     # ------------------------------------------------------------------
     # Correlation rule conversion: event_count and value_count
