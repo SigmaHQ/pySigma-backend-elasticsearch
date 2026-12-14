@@ -6,7 +6,7 @@ from sigma.conversion.state import ConversionState
 from sigma.conversion.deferred import DeferredQueryExpression
 from sigma.processing.pipeline import ProcessingPipeline
 from sigma.correlations import SigmaCorrelationConditionOperator
-from sigma.correlations import SigmaCorrelationRule
+from sigma.correlations import SigmaCorrelationRule, SigmaCorrelationTimespan
 from sigma.exceptions import SigmaFeatureNotSupportedByBackendError
 from sigma.backends.elasticsearch.elasticsearch_lucene import LuceneBackend
 
@@ -37,14 +37,14 @@ class ElastalertBackend(LuceneBackend):
         "index": "*",
     }
 
+    # ElastAlert passes timeframe/buffer_time to Python's timedelta, which knows no months or
+    # years. M and y are converted to seconds in convert_elastalert_timespan.
     timespan_mapping: ClassVar[Dict[str, str]] = {
         "s": "seconds",
         "m": "minutes",
         "h": "hours",
         "d": "days",
         "w": "weeks",
-        "M": "months",
-        "y": "years",
     }
 
     correlation_methods: ClassVar[Dict[str, str]] = {
@@ -73,6 +73,13 @@ class ElastalertBackend(LuceneBackend):
             "HIGH": 3,
             "CRITICAL": 4,
         }
+
+    def convert_elastalert_timespan(self, timespan: SigmaCorrelationTimespan) -> Dict[str, int]:
+        """Timespan as ElastAlert time dict, e.g. {"minutes": 5}. Units without timedelta
+        equivalent (M, y) are converted to seconds."""
+        if timespan.unit in self.timespan_mapping:
+            return {self.timespan_mapping[timespan.unit]: timespan.count}
+        return {"seconds": timespan.seconds}
 
     def convert_correlation_search(
         self,
@@ -117,12 +124,13 @@ class ElastalertBackend(LuceneBackend):
         output_format: Optional[str] = None,
         method: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
-        if rule.condition.op in [
-            SigmaCorrelationConditionOperator.LT,
-            SigmaCorrelationConditionOperator.LTE,
+        # The frequency rule type only alerts when at least num_events events occur.
+        if rule.condition.op not in [
+            SigmaCorrelationConditionOperator.GT,
+            SigmaCorrelationConditionOperator.GTE,
         ]:
             raise SigmaFeatureNotSupportedByBackendError(
-                f"Operator '{rule.condition.op}' is not supported by Elastalert backend for event count correlation rules."
+                f"Operator '{rule.condition.op.name.lower()}' is not supported by Elastalert backend for event count correlation rules."
             )
 
         # Bypass LuceneBackend's ES DSL aggregation implementation and use the
@@ -133,9 +141,7 @@ class ElastalertBackend(LuceneBackend):
 
         elastalert_rule[0].update(
             {
-                "timeframe": {
-                    self.timespan_mapping[rule.timespan.unit]: rule.timespan.count
-                },
+                "timeframe": self.convert_elastalert_timespan(rule.timespan),
                 "num_events": rule.condition.count,
                 "type": "frequency",
             }
@@ -152,6 +158,13 @@ class ElastalertBackend(LuceneBackend):
         output_format: Optional[str] = None,
         method: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
+        # The metric_aggregation rule type only knows the thresholds max_threshold and
+        # min_threshold, so there is no equivalent for eq and neq.
+        if rule.condition.op not in self.correlation_condition_mapping:
+            raise SigmaFeatureNotSupportedByBackendError(
+                f"Operator '{rule.condition.op.name.lower()}' is not supported by Elastalert backend for value count correlation rules."
+            )
+
         elastalert_rule = TextQueryBackend.convert_correlation_value_count_rule(
             self, rule, output_format, method
         )
@@ -160,9 +173,7 @@ class ElastalertBackend(LuceneBackend):
             {
                 "metric_agg_type": "cardinality",
                 "metric_agg_key": rule.condition.fieldref,
-                "buffer_time": {
-                    self.timespan_mapping[rule.timespan.unit]: rule.timespan.count
-                },
+                "buffer_time": self.convert_elastalert_timespan(rule.timespan),
                 self.correlation_condition_mapping[
                     rule.condition.op
                 ]: rule.condition.count,
