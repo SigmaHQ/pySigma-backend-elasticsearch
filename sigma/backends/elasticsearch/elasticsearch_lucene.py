@@ -379,30 +379,6 @@ class LuceneBackend(LuceneRegexMixin, TextQueryBackend):
             value=self._convert_number(cond.value)
         )
 
-    def convert_condition_as_in_expression(
-        self, cond: Union[ConditionOR, ConditionAND], state: ConversionState
-    ) -> Union[str, DeferredQueryExpression]:
-        """Same as TextQueryBackend, but numbers in the list are converted with _convert_number."""
-        field = cond.args[0].field
-        if {arg.field for arg in cond.args} != {field}:
-            raise ValueError("Field in list expression requires all fields to be the same")
-        return self.field_in_list_expression.format(
-            field=self.escape_and_quote_field(field),
-            op=(
-                self.or_in_operator
-                if isinstance(cond, ConditionOR)
-                else self.and_in_operator
-            ),
-            list=self.list_separator.join(
-                (
-                    self.convert_value_str(arg.value, state)
-                    if isinstance(arg.value, SigmaString)
-                    else self._convert_number(arg.value)
-                )
-                for arg in cond.args
-            ),
-        )
-
     def convert_condition_val_str(
         self, cond: ConditionValueExpression, state: ConversionState
     ) -> Union[str, DeferredQueryExpression]:
@@ -508,12 +484,30 @@ class LuceneBackend(LuceneRegexMixin, TextQueryBackend):
                     (
                         self.convert_value_str_analyzed(arg.value, state)
                         if isinstance(arg.value, SigmaString)
-                        else str(arg.value)
+                        else self._convert_number(arg.value)
                     )
                     for arg in cond.args
                 ),
             )
-        return super().convert_condition_as_in_expression(cond, state)
+        # Same as TextQueryBackend, but numbers in the list are converted with _convert_number.
+        if {arg.field for arg in cond.args} != {field}:
+            raise ValueError("Field in list expression requires all fields to be the same")
+        return self.field_in_list_expression.format(
+            field=self.escape_and_quote_field(field),
+            op=(
+                self.or_in_operator
+                if isinstance(cond, ConditionOR)
+                else self.and_in_operator
+            ),
+            list=self.list_separator.join(
+                (
+                    self.convert_value_str(arg.value, state)
+                    if isinstance(arg.value, SigmaString)
+                    else self._convert_number(arg.value)
+                )
+                for arg in cond.args
+            ),
+        )
 
     # ------------------------------------------------------------------
     # Correlation rule conversion: event_count and value_count
