@@ -526,3 +526,78 @@ def test_ecs_windows_eql_value_lists():
     assert eql_backend.convert(rule) == [
         'any where (event.code like~ ("3", "5156")) and (destination.port==80 or destination.port==443)'
     ]
+
+
+@pytest.mark.parametrize("category", ["registry_set", "registry_event"])
+@pytest.mark.parametrize(
+    "details,expected",
+    [
+        ("Details: 'DWORD (0x00000001)'", "registry.data.strings:1"),
+        ("Details: 'DWORD (0x0000FFFF)'", "registry.data.strings:65535"),
+        ("Details|endswith: 'DWORD (0x00000000)'", "registry.data.strings:0"),
+        ("Details|contains: 'DWORD (0x00000002)'", "registry.data.strings:2"),
+    ],
+)
+def test_ecs_windows_registry_dword(category, details, expected):
+    """Sysmon ``DWORD (0x...)`` values become the decimal string that Winlogbeat stores."""
+    assert LuceneBackend(ecs_windows()).convert(
+        SigmaCollection.from_yaml(
+            f"""
+            title: Test
+            status: test
+            logsource:
+                product: windows
+                category: {category}
+            detection:
+                sel:
+                    {details}
+                condition: sel
+        """
+        )
+    ) == [expected]
+
+
+@pytest.mark.parametrize(
+    "details,expected",
+    [
+        ("Details|startswith: 'DWORD (0x0000000'", "registry.data.strings:DWORD\\ \\(0x0000000*"),
+        ("Details: 'QWORD (0x00000000-0x00000001)'", 'registry.data.strings:"QWORD \\(0x00000000\\-0x00000001\\)"'),
+        ("Details: 'C:\\\\test.exe'", "registry.data.strings:C\\:\\\\test.exe"),
+    ],
+)
+def test_ecs_windows_registry_dword_unchanged(details, expected):
+    """Partial DWORD values, QWORDs and other values are kept as they are."""
+    assert LuceneBackend(ecs_windows()).convert(
+        SigmaCollection.from_yaml(
+            f"""
+            title: Test
+            status: test
+            logsource:
+                product: windows
+                category: registry_set
+            detection:
+                sel:
+                    {details}
+                condition: sel
+        """
+        )
+    ) == [expected]
+
+
+def test_ecs_windows_registry_dword_other_category():
+    """The conversion only applies to registry rules."""
+    assert LuceneBackend(ecs_windows()).convert(
+        SigmaCollection.from_yaml(
+            """
+            title: Test
+            status: test
+            logsource:
+                product: windows
+                category: process_creation
+            detection:
+                sel:
+                    Details: 'DWORD (0x00000001)'
+                condition: sel
+        """
+        )
+    ) == ['registry.data.strings:"DWORD \\(0x00000001\\)"']

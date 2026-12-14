@@ -1,4 +1,5 @@
 from dataclasses import dataclass, field
+import re
 from typing import ClassVar
 
 from sigma.exceptions import SigmaValueError
@@ -10,6 +11,7 @@ from sigma.processing.transformations import (
     SetValueTransformation,
     HashesFieldsDetectionItemTransformation,
 )
+from sigma.processing.transformations.values import StringValueTransformation
 from sigma.processing.conditions import (
     LogsourceCondition,
     IncludeFieldCondition,
@@ -19,7 +21,7 @@ from sigma.processing.conditions import (
     IsNullCondition,
 )
 from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
-from sigma.types import SigmaString
+from sigma.types import SigmaString, SigmaType, SpecialChars
 
 ecs_windows_variable_mappings = {
     "FileVersion": (
@@ -160,6 +162,50 @@ def ecs_windows_hashes_items() -> list[ProcessingItem]:
     ]
 
 
+@dataclass
+class EcsWindowsRegistryDwordTransformation(StringValueTransformation):
+    """Convert a Sysmon registry ``Details`` value of the form ``DWORD (0xHHHHHHHH)`` into the
+    decimal string that the Winlogbeat (from version 8.3) and Elastic Windows integration ingest
+    pipelines write to ``registry.data.strings``.
+
+    Leading and trailing ``*`` wildcards (``contains``/``endswith``/``startswith``) are dropped
+    when the rest is a complete DWORD value, because the pipelines store the whole value. Values
+    with other wildcards and QWORD values are left unchanged: the pipelines compute QWORDs in a
+    way that cannot be reproduced reliably.
+    """
+
+    dword_re: ClassVar[re.Pattern] = re.compile(
+        r"^\s*DWORD\s*\(\s*0x([0-9a-f]{1,8})\s*\)\s*$", re.IGNORECASE
+    )
+
+    def apply_string_value(self, field: str | None, val: SigmaString) -> SigmaType | None:
+        parts = list(val.s)
+        while parts and parts[0] == SpecialChars.WILDCARD_MULTI:
+            parts.pop(0)
+        while parts and parts[-1] == SpecialChars.WILDCARD_MULTI:
+            parts.pop()
+        if len(parts) != 1 or not isinstance(parts[0], str):
+            return None
+        match = self.dword_re.match(parts[0])
+        if match is None:
+            return None
+        return SigmaString(str(int(match.group(1), 16)))
+
+
+def ecs_windows_registry_dword_items() -> list[ProcessingItem]:
+    """Processing items that convert Sysmon registry DWORD values in ``Details`` to the decimal
+    strings stored in ``registry.data.strings``."""
+    return [
+        ProcessingItem(
+            identifier=f"ecs_windows_registry_dword_{category}",
+            transformation=EcsWindowsRegistryDwordTransformation(),
+            field_name_conditions=[IncludeFieldCondition(fields=["Details"])],
+            rule_conditions=[LogsourceCondition(category=category, product="windows")],
+        )
+        for category in ("registry_event", "registry_set")
+    ]
+
+
 def ecs_windows() -> ProcessingPipeline:
     return ProcessingPipeline(
         name="Elastic Common Schema (ECS) Windows log mappings from Winlogbeat from version 7",
@@ -167,6 +213,7 @@ def ecs_windows() -> ProcessingPipeline:
         allowed_backends=("elasticsearch", "eql", "esql", "lucene", "opensearch"),
         items=generate_windows_logsource_items("winlog.channel", "{source}")
         + ecs_windows_hashes_items()
+        + ecs_windows_registry_dword_items()
         + [  # Variable field mapping depending on category/service
             ProcessingItem(
                 identifier=f"elasticsearch_windows-{field}-{logsrc_field}-{logsrc}",
