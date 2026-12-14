@@ -10,7 +10,13 @@ from sigma.conditions import (
     ConditionNOT,
     ConditionFieldEqualsValueExpression,
 )
-from sigma.types import SigmaCompareExpression, SigmaString, SpecialChars
+from sigma.types import (
+    SigmaCasedString,
+    SigmaCompareExpression,
+    SigmaNumber,
+    SigmaString,
+    SpecialChars,
+)
 from sigma.exceptions import SigmaFeatureNotSupportedByBackendError
 import sigma
 import re
@@ -247,10 +253,44 @@ class ESQLBackend(LuceneRegexMixin, TextQueryBackend):
         "stats": "| where event_type_count {op} {count}"
     }
 
+    # Case-insensitive matching (the Sigma default) lowers the field value with this
+    # expression and compares it with the lowercased Sigma value.
+    case_insensitive_field_expression: ClassVar[str] = "to_lower({field})"
+
     def convert_condition_field_eq_val_str(
         self, cond: ConditionFieldEqualsValueExpression, state: ConversionState
     ) -> Union[str, DeferredQueryExpression]:
-        r"""Write LIKE matches with LIKE escaping; all other string matches as before.
+        """Case-insensitive string match, the Sigma default.
+
+        ES|QL compares strings case-sensitively, so the field value is lowered with
+        to_lower() and compared with the lowercased Sigma value. Values without any
+        cased character (numbers, IPv4 addresses, ...) are matched as they are: lowering
+        changes nothing there, and to_lower() would fail on non-string fields.
+        """
+        value = cond.value
+        if self._has_cased_chars(value):
+            return self._convert_str_match(
+                self._case_insensitive_field(cond.field), value.lower(), state
+            )
+        return self._convert_str_match(
+            self.escape_and_quote_field(cond.field), value, state
+        )
+
+    def convert_condition_field_eq_val_str_case_sensitive(
+        self, cond: ConditionFieldEqualsValueExpression, state: ConversionState
+    ) -> Union[str, DeferredQueryExpression]:
+        """Case-sensitive string match (|cased): ES|QL's own comparison."""
+        return self._convert_str_match(
+            self.escape_and_quote_field(cond.field), cond.value, state
+        )
+
+    def _convert_str_match(
+        self, field: str, value: SigmaString, state: ConversionState
+    ) -> str:
+        r"""Write a string match against an already quoted field expression.
+
+        No wildcards -> ==, only a trailing * -> starts_with(), only a leading * ->
+        ends_with(), any other wildcard use -> LIKE.
 
         In an ES|QL LIKE pattern the backslash is an escape character (only * and ?
         may follow it), so literal backslashes, * and ? from the Sigma value need one
@@ -258,13 +298,77 @@ class ESQLBackend(LuceneRegexMixin, TextQueryBackend):
         Elasticsearch rejects the pattern *\Users\* (from a Windows path), and a
         literal * produces a string literal ES|QL can't parse.
         """
-        value = cond.value
-        if isinstance(value, SigmaString) and self._is_like_match(value):
+        if self._is_like_match(value):
             return self.wildcard_match_expression.format(
-                field=self.escape_and_quote_field(cond.field),
-                value=self.convert_value_like(value),
+                field=field, value=self.convert_value_like(value)
             )
-        return super().convert_condition_field_eq_val_str(cond, state)
+        if value.endswith(SpecialChars.WILDCARD_MULTI) and value.contains_special():
+            return self.startswith_expression.format(
+                field=field, value=self.convert_value_str(value[:-1], state)
+            )
+        if value.startswith(SpecialChars.WILDCARD_MULTI) and value.contains_special():
+            return self.endswith_expression.format(
+                field=field, value=self.convert_value_str(value[1:], state)
+            )
+        return self.eq_expression.format(
+            field=field, value=self.convert_value_str(value, state), backend=self
+        )
+
+    def _case_insensitive_field(self, field: str) -> str:
+        return self.case_insensitive_field_expression.format(
+            field=self.escape_and_quote_field(field)
+        )
+
+    @staticmethod
+    def _has_cased_chars(value: Union[SigmaString, SigmaNumber]) -> bool:
+        """True if lowering the value changes how it matches (it contains letters)."""
+        if not isinstance(value, SigmaString):
+            return False
+        return any(
+            isinstance(part, str) and part.lower() != part.upper() for part in value.s
+        )
+
+    def decide_convert_condition_as_in_expression(
+        self,
+        cond: Union[ConditionOR, ConditionAND],
+        state: ConversionState,
+    ) -> bool:
+        """Only build an in-list from values that are all matched the same way.
+
+        A list is either compared case-insensitively (to_lower(field) in (...)) or
+        as it is (field in (...)), so |cased values can't share a list with default
+        values, and numbers can't share a list with lowered strings.
+        """
+        if not super().decide_convert_condition_as_in_expression(cond, state):
+            return False
+        values = [arg.value for arg in cond.args]
+        cased = [isinstance(v, SigmaCasedString) for v in values]
+        if any(cased) and not all(cased):
+            return False
+        if not any(cased) and any(self._has_cased_chars(v) for v in values):
+            return all(isinstance(v, SigmaString) for v in values)
+        return True
+
+    def convert_condition_as_in_expression(
+        self, cond: Union[ConditionOR, ConditionAND], state: ConversionState
+    ) -> Union[str, DeferredQueryExpression]:
+        """In-list, lowered like single matches unless the values are |cased."""
+        values = [arg.value for arg in cond.args]
+        if any(isinstance(v, SigmaCasedString) for v in values) or not any(
+            self._has_cased_chars(v) for v in values
+        ):
+            return super().convert_condition_as_in_expression(cond, state)
+        return self.field_in_list_expression.format(
+            field=self._case_insensitive_field(cond.args[0].field),
+            op=(
+                self.or_in_operator
+                if isinstance(cond, ConditionOR)
+                else self.and_in_operator
+            ),
+            list=self.list_separator.join(
+                self.convert_value_str(v.lower(), state) for v in values
+            ),
+        )
 
     def convert_condition_field_eq_val_cidr(
         self, cond: ConditionFieldEqualsValueExpression, state: ConversionState

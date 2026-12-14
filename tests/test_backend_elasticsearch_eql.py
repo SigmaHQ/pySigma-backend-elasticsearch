@@ -193,6 +193,85 @@ def test_eql_contains_expression_trailing_backslash_multiple_values(eql_backend:
     ]
 
 
+def test_eql_number_list(eql_backend: EqlBackend):
+    rule = SigmaCollection.from_yaml(
+        """
+            title: Test
+            status: test
+            logsource:
+                category: test_category
+                product: test_product
+            detection:
+                sel:
+                    fieldA:
+                        - 80
+                        - 443
+                condition: sel
+        """
+    )
+    assert eql_backend.convert(rule) == ["any where fieldA==80 or fieldA==443"]
+
+
+def test_eql_not_number_list(eql_backend: EqlBackend):
+    rule = SigmaCollection.from_yaml(
+        """
+            title: Test
+            status: test
+            logsource:
+                category: test_category
+                product: test_product
+            detection:
+                sel:
+                    fieldA:
+                        - 80
+                        - 443
+                condition: not sel
+        """
+    )
+    assert eql_backend.convert(rule) == ["any where not (fieldA==80 or fieldA==443)"]
+
+
+def test_eql_ip_list(eql_backend: EqlBackend):
+    rule = SigmaCollection.from_yaml(
+        """
+            title: Test
+            status: test
+            logsource:
+                category: test_category
+                product: test_product
+            detection:
+                sel:
+                    fieldA:
+                        - 127.0.0.1
+                        - '::1'
+                condition: sel
+        """
+    )
+    assert eql_backend.convert(rule) == ['any where fieldA=="127.0.0.1" or fieldA=="::1"']
+
+
+def test_eql_mixed_list(eql_backend: EqlBackend):
+    rule = SigmaCollection.from_yaml(
+        """
+            title: Test
+            status: test
+            logsource:
+                category: test_category
+                product: test_product
+            detection:
+                sel:
+                    fieldA:
+                        - valueA
+                        - 443
+                        - 127.0.0.1
+                condition: sel
+        """
+    )
+    assert eql_backend.convert(rule) == [
+        'any where fieldA:"valueA" or fieldA==443 or fieldA=="127.0.0.1"'
+    ]
+
+
 def test_eql_in_expression_empty_string(eql_backend: EqlBackend):
     rule = SigmaCollection.from_yaml(
         """
@@ -603,9 +682,9 @@ def test_eql_keyword_quotes(eql_backend: EqlBackend):
                 condition: sel and keywords
         """
     )
-    assert eql_backend.convert(rule) == [
-        'any where (Field like~ ("1234", "5678")) and ("keywordA" or "keywordB")'
-    ]
+    # EQL has no full-text search; a bare string is no valid condition.
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError, match="Keyword"):
+        eql_backend.convert(rule)
 
 
 def test_elasticsearch_eqlapi(eql_backend: EqlBackend):
@@ -653,11 +732,31 @@ def test_eql_keyword_quotes_eqlapi(eql_backend: EqlBackend):
                 condition: sel and keywords
         """
     )
-    assert eql_backend.convert(rule, output_format="eqlapi") == [
-        {
-            "query": "any where (Field like~ (\"1234\", \"5678\")) and (\"keywordA\" or \"keywordB\")"
-        }
-    ]
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError, match="Keyword"):
+        eql_backend.convert(rule, output_format="eqlapi")
+
+
+@pytest.mark.parametrize("value", ["foo", "1234"])
+def test_eql_keyword_rejected(eql_backend: EqlBackend, value):
+    """Unbound strings and numbers are rejected, also with collect_errors."""
+    rule = SigmaCollection.from_yaml(
+        f"""
+            title: Test
+            status: test
+            logsource:
+                category: test_category
+                product: test_product
+            detection:
+                keywords:
+                    - {value}
+                condition: keywords
+        """
+    )
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError, match="Keyword"):
+        eql_backend.convert(rule)
+    backend = EqlBackend(collect_errors=True)
+    assert backend.convert(rule) == []
+    assert isinstance(backend.errors[0][1], SigmaFeatureNotSupportedByBackendError)
 
 
 def test_eql_reference_query(eql_backend: EqlBackend):

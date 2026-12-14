@@ -15,7 +15,12 @@ from typing import (
 
 from sigma.conversion.state import ConversionState
 from sigma.rule import SigmaRule, SigmaRuleTag
-from sigma.correlations import SigmaCorrelationRule
+from sigma.correlations import (
+    SigmaCorrelationRule,
+    SigmaCorrelationCondition,
+    SigmaCorrelationConditionOperator,
+    SigmaCorrelationTimespan,
+)
 from sigma.conversion.base import TextQueryBackend
 from sigma.backends.elasticsearch.lucene_regex import LuceneRegexMixin
 from sigma.conversion.deferred import DeferredQueryExpression
@@ -25,6 +30,7 @@ from sigma.conditions import (
     ConditionOR,
     ConditionNOT,
     ConditionFieldEqualsValueExpression,
+    ConditionValueExpression,
 )
 from sigma.types import (
     CompareOperators,
@@ -32,7 +38,6 @@ from sigma.types import (
     SigmaNull,
     SigmaFieldReference,
     SpecialChars,
-    SigmaNumber,
     SigmaString,
     SigmaRegularExpressionFlag,
 )
@@ -192,16 +197,10 @@ class EqlBackend(LuceneRegexMixin, TextQueryBackend):
         # "sample": "sample {condition} \n [{search}] {aggregate}",
     }
 
-    temporal_correlation_query: ClassVar[Dict[str, str]] = {
-        "sequence": "sample {groupby} \n {search} "
-    }
     temporal_ordered_correlation_query: ClassVar[Dict[str, str]] = {
         "sequence": "sequence {groupby} with maxspan={timespan} \n {search} {aggregate} {condition}"
     }
 
-    temporal_aggregation_expression: ClassVar[Dict[str, str]] = {
-        "sequence": "by {field}",
-    }
     temporal_ordered_aggregation_expression: ClassVar[Dict[str, str]] = {
         "sequence": "by {field}"
     }
@@ -209,22 +208,19 @@ class EqlBackend(LuceneRegexMixin, TextQueryBackend):
     event_count_condition_expression: ClassVar[Dict[str, str]] = {
         "sequence": "with runs={count}"
     }
-    temporal_condition_expression: ClassVar[Dict[str, str]] = {
-        "sequence": "with runs={count}"
-    }
     temporal_ordered_condition_expression: ClassVar[Dict[str, str]] = {
         "sequence": "with runs={count}"
     }
+    # Bounds of the EQL "with runs" value. Elasticsearch accepts 1 to 100, but a sequence needs
+    # at least two items, so a single repeated item needs at least two runs.
+    event_count_runs_min: ClassVar[int] = 2
+    event_count_runs_max: ClassVar[int] = 100
     groupby_expression_nofield: ClassVar = {"sequence": ""}
     groupby_expression: ClassVar[Dict[str, str]] = {"sequence": "by {fields}"}
     groupby_field_expression: ClassVar[Dict[str, str]] = {"sequence": "{field}"}
     groupby_field_expression_joiner: ClassVar[Dict[str, str]] = {"sequence": ", "}
 
-    # Value not bound to a field
-    # Expression for string value not bound to a field as format string with placeholder {value}
-    unbound_value_str_expression: ClassVar[str] = "{value}"
-    # Expression for number value not bound to a field as format string with placeholder {value}
-    unbound_value_num_expression: ClassVar[str] = "{value}"
+    # Values not bound to a field (keywords) are rejected, see convert_condition_val_str.
 
     def __init__(
         self,
@@ -278,6 +274,56 @@ class EqlBackend(LuceneRegexMixin, TextQueryBackend):
         return isinstance(cond, ConditionFieldEqualsValueExpression) and isinstance(
             cond.value, SigmaNull
         )
+
+    def _reject_keyword(self, cond: ConditionValueExpression) -> None:
+        raise SigmaFeatureNotSupportedByBackendError(
+            "Keyword (unbound value) searches are not supported by the EQL backend: EQL has no "
+            "full-text search, a bare string is not a valid condition.",
+            source=cond.source,
+        )
+
+    def convert_condition_val_str(
+        self, cond: ConditionValueExpression, state: ConversionState
+    ) -> str:
+        self._reject_keyword(cond)
+
+    def convert_condition_val_num(
+        self, cond: ConditionValueExpression, state: ConversionState
+    ) -> str:
+        self._reject_keyword(cond)
+
+    def convert_condition_val_re(
+        self, cond: ConditionValueExpression, state: ConversionState
+    ) -> str:
+        self._reject_keyword(cond)
+
+    def convert_correlation_temporal_rule(
+        self,
+        rule: SigmaCorrelationRule,
+        output_format: Optional[str] = None,
+        method: str = "default",
+    ) -> List[str]:
+        """Unordered temporal correlations have no valid EQL equivalent: a sequence enforces the
+        order, and a sample has no time window (maxspan) and requires a join key."""
+        raise SigmaFeatureNotSupportedByBackendError(
+            "Temporal correlation rules are not supported by the EQL backend: EQL samples have no "
+            "time window. Use temporal_ordered (EQL sequence) if the order of events is known.",
+            source=rule.source,
+        )
+
+    def convert_timespan(
+        self,
+        timespan: SigmaCorrelationTimespan,
+        output_format: Optional[str] = None,
+        method: Optional[str] = None,
+    ) -> str:
+        """EQL maxspan only accepts the units ms, s, m, h and d. Weeks are converted to days,
+        months and years (no fixed length) to seconds as defined by pySigma."""
+        if timespan.unit in ("s", "m", "h", "d"):
+            return f"{timespan.count}{timespan.unit}"
+        if timespan.unit == "w":
+            return f"{timespan.count * 7}d"
+        return f"{timespan.seconds}s"
 
     def is_ip(self, value: ConditionFieldEqualsValueExpression) -> bool:
         try:
@@ -363,13 +409,29 @@ class EqlBackend(LuceneRegexMixin, TextQueryBackend):
             + self.bool_values[cond.value.boolean]
         )
 
+    def decide_convert_condition_as_in_expression(
+        self, cond: Union[ConditionOR, ConditionAND], state: ConversionState
+    ) -> bool:
+        """Use the list form only for lists of strings that are not IP addresses.
+
+        'like~' requires string operands on both sides, so Elasticsearch
+        rejects it on numeric and ip fields. Lists that contain a number or an
+        IP address are converted as separate conditions, each with the
+        operator of its scalar form:
+
+            destination.port==80 or destination.port==443
+        """
+        return super().decide_convert_condition_as_in_expression(cond, state) and all(
+            isinstance(arg.value, SigmaString) and not self.is_ip(arg.value) for arg in cond.args
+        )
+
     def convert_condition_as_in_expression(
         self, cond: ConditionOR, state: ConversionState
     ) -> Union[str, DeferredQueryExpression]:
         """Conversion of field in value list conditions.
 
-        Values in the list are all quoted as strings because EQL's 'like~'
-        operator requires string operands (numeric values included).
+        Only reached for lists of strings, see
+        decide_convert_condition_as_in_expression.
         """
         if self.field_in_list_expression is None or self.list_separator is None:
             raise NotImplementedError("Field in list expressions are not supported by the backend")
@@ -384,13 +446,10 @@ class EqlBackend(LuceneRegexMixin, TextQueryBackend):
             field_name
         }:
             raise ValueError("Field in list expression requires all fields to be the same")
-        values = []
-        for arg in cond.args:
-            val = cast(ConditionFieldEqualsValueExpression, arg).value
-            if isinstance(val, SigmaString):
-                values.append(self.convert_value_str(val, state))
-            else:  # SigmaNumber or other scalar: quote as string
-                values.append(self.convert_value_str(SigmaString(str(val)), state))
+        values = [
+            self.convert_value_str(cast(ConditionFieldEqualsValueExpression, arg).value, state)
+            for arg in cond.args
+        ]
 
         return self.field_in_list_expression.format(
             field=self.escape_and_quote_field(field_name),
@@ -423,6 +482,48 @@ class EqlBackend(LuceneRegexMixin, TextQueryBackend):
             field=self.escape_and_quote_field(cond.field),
             network=network.network_address,
             prefixlen=network.prefixlen,
+        )
+
+    def convert_correlation_condition_from_template(
+        self,
+        cond: Any,
+        referenced_rules: Any,
+        correlation_type: Any,
+        method: str,
+    ) -> str:
+        """
+        EQL expresses an event count only as "with runs=n", which matches n consecutive events,
+        i.e. "at least n". Map the Sigma condition operator to a runs value and reject operators
+        and counts that "with runs" cannot express, instead of silently ignoring the operator.
+        """
+        if correlation_type != "event_count":
+            return super().convert_correlation_condition_from_template(
+                cond, referenced_rules, correlation_type, method
+            )
+
+        if not isinstance(cond, SigmaCorrelationCondition):
+            raise SigmaFeatureNotSupportedByBackendError(
+                "Extended event_count correlation conditions are not supported by the EQL backend."
+            )
+        if cond.op == SigmaCorrelationConditionOperator.GTE:
+            runs = cond.count
+        elif cond.op == SigmaCorrelationConditionOperator.GT:
+            runs = cond.count + 1
+        else:
+            raise SigmaFeatureNotSupportedByBackendError(
+                f"The EQL backend supports only the gte and gt operators in event_count correlation "
+                f"conditions, not {cond.op.name.lower()}."
+            )
+        if not self.event_count_runs_min <= runs <= self.event_count_runs_max:
+            raise SigmaFeatureNotSupportedByBackendError(
+                f"The EQL backend requires event_count correlation conditions that result in "
+                f"{self.event_count_runs_min} to {self.event_count_runs_max} runs, "
+                f"the condition results in {runs}."
+            )
+
+        return self._format_template(
+            self.event_count_condition_expression[method],
+            count=runs,
         )
 
     def compare_precedence(self, outer: ConditionItem, inner: ConditionItem) -> bool:
