@@ -760,8 +760,12 @@ class ESQLBackend(LuceneRegexMixin, TextQueryBackend):
                 ),
                 "riskScoreMapping": [],
                 "setup": "",
+                # Kibana knows low, medium, high and critical, no informational.
                 "severity": (
-                    str(rule.level.name).lower() if rule.level is not None else "low"
+                    "low"
+                    if rule.level is None
+                    or str(rule.level.name).lower() == "informational"
+                    else str(rule.level.name).lower()
                 ),
                 "severityMapping": [],
                 "threat": list(self.finalize_output_threat_model(rule.tags)),
