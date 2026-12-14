@@ -497,9 +497,9 @@ def test_elasticsearch_esql_cidr_query(esql_backend: ESQLBackend):
 @pytest.mark.parametrize(
     "modifier,expected",
     [
-        ("", r'to_lower(`s`)=="line1\nline2\rcr"'),
-        ("|contains", r'to_lower(`s`) like "*line1\nline2\rcr*"'),
-        ("|startswith", r'starts_with(to_lower(`s`), "line1\nline2\rcr")'),
+        ("", r'to_lower(s)=="line1\nline2\rcr"'),
+        ("|contains", r'to_lower(s) like "*line1\nline2\rcr*"'),
+        ("|startswith", r'starts_with(to_lower(s), "line1\nline2\rcr")'),
         ("|re", r's rlike ".*(line1\nline2\rcr).*"'),
     ],
 )
