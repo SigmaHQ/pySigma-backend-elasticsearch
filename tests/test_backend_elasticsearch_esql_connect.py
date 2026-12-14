@@ -934,3 +934,44 @@ class TestConnectElasticsearch:
         result_esql = esql_backend.convert(rule)[0]
         assert "ENDS_WITH(fieldA,fieldB)" in result_esql
         self.query_backend_hits(result_esql, num_wanted=2)
+
+    @pytest.mark.parametrize(
+        "detection,num_wanted",
+        [
+            # Default matching ignores case.
+            ("OriginalFileName: CMD.EXE", 3),
+            ("Image|endswith: '\\SYSMON.EXE'", 2),
+            ("Image|startswith: 'C:\\Windows\\System32\\Sys'", 2),
+            ("Image|contains: '\\System32\\Sys'", 2),
+            ("Image: 'C:\\Windows\\System32\\Sys*.EXE'", 2),
+            ("fieldA: [VALUEA1, ValueA2]", 2),
+            # |cased keeps the case-sensitive comparison.
+            ("OriginalFileName|cased: CMD.EXE", 0),
+            ("OriginalFileName|cased: Cmd.exe", 3),
+            ("Image|cased|endswith: '\\sysmon.exe'", 0),
+            ("Image|cased|endswith: '\\Sysmon.exe'", 2),
+            ("Image|cased|startswith: 'C:\\'", 0),
+            ("Image|cased|contains: '\\Sysmon'", 2),
+            ("Image|cased: 'c:\\windows\\system32\\sys*.exe'", 0),
+            ("fieldA|cased: [VALUEA1, valueA2]", 1),
+        ],
+    )
+    def test_connect_esql_case_sensitivity(
+        self, prepare_es_data, esql_backend: ESQLBackend, detection, num_wanted
+    ):
+        rule = SigmaCollection.from_yaml(
+            f"""
+                title: Test
+                status: test
+                logsource:
+                    category: test_category
+                    product: test_product
+                detection:
+                    sel:
+                        {detection}
+                    condition: sel
+            """
+        )
+
+        result_esql = esql_backend.convert(rule)[0]
+        self.query_backend_hits(result_esql, num_wanted=num_wanted)

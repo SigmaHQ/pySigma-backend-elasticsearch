@@ -193,6 +193,85 @@ def test_eql_contains_expression_trailing_backslash_multiple_values(eql_backend:
     ]
 
 
+def test_eql_number_list(eql_backend: EqlBackend):
+    rule = SigmaCollection.from_yaml(
+        """
+            title: Test
+            status: test
+            logsource:
+                category: test_category
+                product: test_product
+            detection:
+                sel:
+                    fieldA:
+                        - 80
+                        - 443
+                condition: sel
+        """
+    )
+    assert eql_backend.convert(rule) == ["any where fieldA==80 or fieldA==443"]
+
+
+def test_eql_not_number_list(eql_backend: EqlBackend):
+    rule = SigmaCollection.from_yaml(
+        """
+            title: Test
+            status: test
+            logsource:
+                category: test_category
+                product: test_product
+            detection:
+                sel:
+                    fieldA:
+                        - 80
+                        - 443
+                condition: not sel
+        """
+    )
+    assert eql_backend.convert(rule) == ["any where not (fieldA==80 or fieldA==443)"]
+
+
+def test_eql_ip_list(eql_backend: EqlBackend):
+    rule = SigmaCollection.from_yaml(
+        """
+            title: Test
+            status: test
+            logsource:
+                category: test_category
+                product: test_product
+            detection:
+                sel:
+                    fieldA:
+                        - 127.0.0.1
+                        - '::1'
+                condition: sel
+        """
+    )
+    assert eql_backend.convert(rule) == ['any where fieldA=="127.0.0.1" or fieldA=="::1"']
+
+
+def test_eql_mixed_list(eql_backend: EqlBackend):
+    rule = SigmaCollection.from_yaml(
+        """
+            title: Test
+            status: test
+            logsource:
+                category: test_category
+                product: test_product
+            detection:
+                sel:
+                    fieldA:
+                        - valueA
+                        - 443
+                        - 127.0.0.1
+                condition: sel
+        """
+    )
+    assert eql_backend.convert(rule) == [
+        'any where fieldA:"valueA" or fieldA==443 or fieldA=="127.0.0.1"'
+    ]
+
+
 def test_eql_in_expression_empty_string(eql_backend: EqlBackend):
     rule = SigmaCollection.from_yaml(
         """
@@ -272,7 +351,8 @@ def test_eql_regex_escaped_dollar_sign(eql_backend: EqlBackend):
 
 
 def test_eql_regex_case_insensitive(eql_backend: EqlBackend):
-    """regex is case-sensitive like Sigma re; with the i flag, regex~ ignores case."""
+    """regex is case-sensitive like Sigma re; the i flag is part of the translated pattern,
+    as regex~ doesn't ignore the case of character class ranges in Elasticsearch 8.x."""
     rule = SigmaCollection.from_yaml(
         """
             title: Test
@@ -282,12 +362,12 @@ def test_eql_regex_case_insensitive(eql_backend: EqlBackend):
                 product: test_product
             detection:
                 sel:
-                    fieldA|re|i: foo
+                    fieldA|re|i: foo[a-f]
                 condition: sel
         """
     )
     assert eql_backend.convert(rule) == [
-        'any where fieldA regex~ ".*(foo).*"'
+        'any where fieldA regex ".*([fF][oO][oO][a-fA-F]).*"'
     ]
 
 
@@ -343,6 +423,69 @@ def test_eql_field_name_with_hyphen(eql_backend: EqlBackend):
     assert eql_backend.convert(rule) == [
         'any where `cs-uri-query`:"value" and `c-useragent`==""'
     ]
+
+
+@pytest.mark.parametrize(
+    "value,expected",
+    [
+        ('"Foo"', 'fieldA == "Foo"'),
+        ('"Foo*"', 'fieldA like "Foo*"'),
+        ('"F?o"', 'fieldA like "F?o"'),
+        ('["Foo*", "Bar"]', 'fieldA like ("Foo*", "Bar")'),
+    ],
+)
+def test_eql_cased(eql_backend: EqlBackend, value, expected):
+    """|cased: == compares wildcards literally, like matches them case-sensitively."""
+    rule = SigmaCollection.from_yaml(
+        f"""
+            title: Test
+            status: test
+            logsource:
+                category: test_category
+                product: test_product
+            detection:
+                sel:
+                    fieldA|cased: {value}
+                condition: sel
+        """
+    )
+    assert eql_backend.convert(rule) == [f"any where {expected}"]
+
+
+def test_eql_cased_contains(eql_backend: EqlBackend):
+    rule = SigmaCollection.from_yaml(
+        """
+            title: Test
+            status: test
+            logsource:
+                category: test_category
+                product: test_product
+            detection:
+                sel:
+                    fieldA|cased|contains: Foo
+                condition: sel
+        """
+    )
+    assert eql_backend.convert(rule) == ['any where fieldA like "*Foo*"']
+
+
+def test_eql_cased_and_uncased_not_merged(eql_backend: EqlBackend):
+    rule = SigmaCollection.from_yaml(
+        """
+            title: Test
+            status: test
+            logsource:
+                category: test_category
+                product: test_product
+            detection:
+                sel1:
+                    fieldA|cased: Foo
+                sel2:
+                    fieldA: bar
+                condition: sel1 or sel2
+        """
+    )
+    assert eql_backend.convert(rule) == ['any where fieldA == "Foo" or fieldA:"bar"']
 
 
 def test_eql_bool_value(eql_backend: EqlBackend):
@@ -603,9 +746,9 @@ def test_eql_keyword_quotes(eql_backend: EqlBackend):
                 condition: sel and keywords
         """
     )
-    assert eql_backend.convert(rule) == [
-        'any where (Field like~ ("1234", "5678")) and ("keywordA" or "keywordB")'
-    ]
+    # EQL has no full-text search; a bare string is no valid condition.
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError, match="Keyword"):
+        eql_backend.convert(rule)
 
 
 def test_elasticsearch_eqlapi(eql_backend: EqlBackend):
@@ -653,11 +796,31 @@ def test_eql_keyword_quotes_eqlapi(eql_backend: EqlBackend):
                 condition: sel and keywords
         """
     )
-    assert eql_backend.convert(rule, output_format="eqlapi") == [
-        {
-            "query": "any where (Field like~ (\"1234\", \"5678\")) and (\"keywordA\" or \"keywordB\")"
-        }
-    ]
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError, match="Keyword"):
+        eql_backend.convert(rule, output_format="eqlapi")
+
+
+@pytest.mark.parametrize("value", ["foo", "1234"])
+def test_eql_keyword_rejected(eql_backend: EqlBackend, value):
+    """Unbound strings and numbers are rejected, also with collect_errors."""
+    rule = SigmaCollection.from_yaml(
+        f"""
+            title: Test
+            status: test
+            logsource:
+                category: test_category
+                product: test_product
+            detection:
+                keywords:
+                    - {value}
+                condition: keywords
+        """
+    )
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError, match="Keyword"):
+        eql_backend.convert(rule)
+    backend = EqlBackend(collect_errors=True)
+    assert backend.convert(rule) == []
+    assert isinstance(backend.errors[0][1], SigmaFeatureNotSupportedByBackendError)
 
 
 def test_eql_reference_query(eql_backend: EqlBackend):
@@ -770,7 +933,7 @@ def test_elasticsearch_siemrule_eql(eql_backend: EqlBackend):
             "query": 'any where fieldA:"valueA" and fieldB:"valueB"',
             "filters": [],
         },
-        "rule_type_id": "siem.queryRule",
+        "rule_type_id": "siem.eqlRule",
         "notify_when": "onActiveAlert",
         "actions": [],
     }
@@ -859,7 +1022,7 @@ def test_elasticsearch_siemrule_eql_with_threatmodel(eql_backend: EqlBackend):
             "query": 'any where fieldA:"valueA" and fieldB:"valueB"',
             "filters": [],
         },
-        "rule_type_id": "siem.queryRule",
+        "rule_type_id": "siem.eqlRule",
         "notify_when": "onActiveAlert",
         "actions": [],
     }

@@ -1,10 +1,17 @@
+from dataclasses import dataclass, field
+import re
+from typing import ClassVar
+
+from sigma.exceptions import SigmaValueError
 from sigma.pipelines.common import generate_windows_logsource_items
 from sigma.processing.transformations import (
     FieldMappingTransformation,
     AddFieldnamePrefixTransformation,
     ConvertTypeTransformation,
     SetValueTransformation,
+    HashesFieldsDetectionItemTransformation,
 )
+from sigma.processing.transformations.values import StringValueTransformation
 from sigma.processing.conditions import (
     LogsourceCondition,
     IncludeFieldCondition,
@@ -14,6 +21,7 @@ from sigma.processing.conditions import (
     IsNullCondition,
 )
 from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
+from sigma.types import SigmaString, SigmaType, SpecialChars
 
 ecs_windows_variable_mappings = {
     "FileVersion": (
@@ -61,12 +69,151 @@ ecs_windows_variable_mappings = {
 }
 
 
+@dataclass
+class EcsWindowsHashesTransformation(HashesFieldsDetectionItemTransformation):
+    """Convert Sysmon ``Hashes``/``Hash`` values (``ALGO=digest``) into the ECS hash fields that
+    Winlogbeat and the Elastic Windows integration write, instead of the raw
+    ``winlog.event_data.*`` fields that their ingest pipelines remove.
+
+    ``field_prefix`` is ``process.hash.`` for process events and ``file.hash.`` for file, image
+    and driver events. IMPHASH is routed to the matching ``.pe.imphash`` field. Field names and
+    digests are lowercased because the ingest pipelines do the same. ``ALGO=`` without a digest
+    (a presence check) becomes a wildcard; any other value that is not a single ``ALGO=digest``
+    token raises instead of producing a query that cannot match.
+    """
+
+    valid_hash_algos: list[str] = field(
+        default_factory=lambda: ["MD5", "SHA1", "SHA256", "SHA512", "IMPHASH"]
+    )
+    field_prefix: str = ""
+    hash_algo_lengths: ClassVar[dict[str, int]] = {
+        "MD5": 32,
+        "SHA1": 40,
+        "SHA256": 64,
+        "SHA512": 128,
+        "IMPHASH": 32,
+    }
+
+    def _extract_hash_algo_and_value(self, value: str) -> tuple[str, str]:
+        hash_algo, hash_value = super()._extract_hash_algo_and_value(value)
+        return hash_algo, hash_value.lower()
+
+    def _get_field_name(self, hash_algo: str) -> str:
+        if hash_algo == "IMPHASH":
+            return f"{self.field_prefix.removesuffix('hash.')}pe.imphash"
+        return f"{self.field_prefix}{hash_algo.lower()}"
+
+    def _parse_hash_values(self, values: list[SigmaString]) -> dict[str, list[str]]:
+        algo_dict: dict[str, list[str]] = {}
+        for value in values:
+            hash_algo, hash_value = self._extract_hash_algo_and_value(value.to_plain())
+            if not hash_algo:
+                raise SigmaValueError(
+                    f"Value '{value.to_plain()}' of the Hashes field cannot be mapped to an ECS "
+                    f"hash field: expected a single '<ALGO>=<digest>' token with one of "
+                    f"{', '.join(self.valid_hash_algos)}."
+                )
+            if not hash_value:
+                # "ALGO=" without a digest, as used by rules that only check that the hash is
+                # present, becomes a wildcard on the per-algorithm field.
+                hash_value = "*"
+            else:
+                expected_length = self.hash_algo_lengths.get(hash_algo)
+                if expected_length is not None and len(hash_value) != expected_length:
+                    raise SigmaValueError(
+                        f"Value '{value.to_plain()}' of the Hashes field is not a complete "
+                        f"{hash_algo} digest: expected {expected_length} hex characters, got "
+                        f"{len(hash_value)}."
+                    )
+            algo_dict.setdefault(self._get_field_name(hash_algo), []).append(hash_value)
+        return algo_dict
+
+
+def ecs_windows_hashes_items() -> list[ProcessingItem]:
+    """Processing items that map Sysmon ``Hashes``/``Hash`` to ECS hash fields per log source.
+
+    Winlogbeat and the Elastic Windows integration store process hashes under ``process.hash.*``
+    / ``process.pe.imphash`` and file, image and driver hashes under ``file.hash.*`` /
+    ``file.pe.imphash``.
+    """
+    process_categories = ("process_creation",)
+    file_categories = (
+        "create_stream_hash",
+        "driver_load",
+        "file_change",
+        "file_delete",
+        "file_event",
+        "file_rename",
+        "image_load",
+    )
+    return [
+        ProcessingItem(
+            identifier=f"ecs_windows_hashes_{target}_{category}",
+            transformation=EcsWindowsHashesTransformation(field_prefix=prefix),
+            rule_conditions=[
+                LogsourceCondition(category=category, product="windows")
+            ],
+        )
+        for target, categories, prefix in (
+            ("process", process_categories, "process.hash."),
+            ("file", file_categories, "file.hash."),
+        )
+        for category in categories
+    ]
+
+
+@dataclass
+class EcsWindowsRegistryDwordTransformation(StringValueTransformation):
+    """Convert a Sysmon registry ``Details`` value of the form ``DWORD (0xHHHHHHHH)`` into the
+    decimal string that the Winlogbeat (from version 8.3) and Elastic Windows integration ingest
+    pipelines write to ``registry.data.strings``.
+
+    Leading and trailing ``*`` wildcards (``contains``/``endswith``/``startswith``) are dropped
+    when the rest is a complete DWORD value, because the pipelines store the whole value. Values
+    with other wildcards and QWORD values are left unchanged: the pipelines compute QWORDs in a
+    way that cannot be reproduced reliably.
+    """
+
+    dword_re: ClassVar[re.Pattern] = re.compile(
+        r"^\s*DWORD\s*\(\s*0x([0-9a-f]{1,8})\s*\)\s*$", re.IGNORECASE
+    )
+
+    def apply_string_value(self, field: str | None, val: SigmaString) -> SigmaType | None:
+        parts = list(val.s)
+        while parts and parts[0] == SpecialChars.WILDCARD_MULTI:
+            parts.pop(0)
+        while parts and parts[-1] == SpecialChars.WILDCARD_MULTI:
+            parts.pop()
+        if len(parts) != 1 or not isinstance(parts[0], str):
+            return None
+        match = self.dword_re.match(parts[0])
+        if match is None:
+            return None
+        return SigmaString(str(int(match.group(1), 16)))
+
+
+def ecs_windows_registry_dword_items() -> list[ProcessingItem]:
+    """Processing items that convert Sysmon registry DWORD values in ``Details`` to the decimal
+    strings stored in ``registry.data.strings``."""
+    return [
+        ProcessingItem(
+            identifier=f"ecs_windows_registry_dword_{category}",
+            transformation=EcsWindowsRegistryDwordTransformation(),
+            field_name_conditions=[IncludeFieldCondition(fields=["Details"])],
+            rule_conditions=[LogsourceCondition(category=category, product="windows")],
+        )
+        for category in ("registry_event", "registry_set")
+    ]
+
+
 def ecs_windows() -> ProcessingPipeline:
     return ProcessingPipeline(
         name="Elastic Common Schema (ECS) Windows log mappings from Winlogbeat from version 7",
         priority=20,
         allowed_backends=("elasticsearch", "eql", "esql", "lucene", "opensearch"),
         items=generate_windows_logsource_items("winlog.channel", "{source}")
+        + ecs_windows_hashes_items()
+        + ecs_windows_registry_dword_items()
         + [  # Variable field mapping depending on category/service
             ProcessingItem(
                 identifier=f"elasticsearch_windows-{field}-{logsrc_field}-{logsrc}",
