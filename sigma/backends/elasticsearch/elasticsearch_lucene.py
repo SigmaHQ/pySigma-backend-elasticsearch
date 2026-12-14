@@ -16,7 +16,13 @@ from sigma.conditions import (
     ConditionFieldEqualsValueExpression,
     ConditionValueExpression,
 )
-from sigma.types import SigmaCompareExpression, SigmaNull, SigmaFieldReference, SigmaString
+from sigma.types import (
+    SigmaCompareExpression,
+    SigmaExists,
+    SigmaNull,
+    SigmaFieldReference,
+    SigmaString,
+)
 from sigma.exceptions import SigmaFeatureNotSupportedByBackendError
 import sigma
 
@@ -68,8 +74,12 @@ class LuceneBackend(LuceneRegexMixin, TextQueryBackend):
     # Escaping
     # Character to escape particular parts defined in field_escape_pattern.
     field_escape: ClassVar[str] = "\\"
-    # All matches of this pattern are prepended with the string contained in field_escape.
-    field_escape_pattern: ClassVar[Pattern] = re.compile("[\\s*]")
+    # All matches of this pattern are prepended with the string contained in field_escape:
+    # whitespace and every query_string reserved character, so a field name stays one term.
+    # '+' and '-' are only special at the start of a term, so they are escaped only there.
+    field_escape_pattern: ClassVar[Pattern] = re.compile(
+        r'^[+\-]|[\s*=&|!(){}\[\]<>^"~?:\\/]'
+    )
 
     # Values
     # string quoting character (added as escaping character)
@@ -82,8 +92,10 @@ class LuceneBackend(LuceneRegexMixin, TextQueryBackend):
     wildcard_multi: ClassVar[str] = "*"
     # Character used as single-character wildcard
     wildcard_single: ClassVar[str] = "?"
+    # Characters that the query_string parser treats as whitespace between terms
+    query_string_whitespace: ClassVar[str] = " \t\n\r\u3000"
     # Characters quoted in addition to wildcards and string quote
-    add_escaped: ClassVar[str] = '+-=&|!(){}[]<>^"~*?:\\/ '
+    add_escaped: ClassVar[str] = '+-=&|!(){}[]<>^"~*?:\\/' + query_string_whitespace
     bool_values: ClassVar[Dict[bool, str]] = (
         {  # Values to which boolean values are mapped.
             True: "true",
@@ -228,6 +240,21 @@ class LuceneBackend(LuceneRegexMixin, TextQueryBackend):
             cond.value, SigmaNull
         )
 
+    @staticmethod
+    def _is_field_not_exists_condition(cond: ConditionItem) -> bool:
+        return (
+            isinstance(cond, ConditionFieldEqualsValueExpression)
+            and isinstance(cond.value, SigmaExists)
+            and not cond.value.exists
+        )
+
+    @staticmethod
+    def _is_negated_field_condition(cond: ConditionItem) -> bool:
+        """Field conditions that are converted into "NOT _exists_:field"."""
+        return LuceneBackend._is_field_null_condition(
+            cond
+        ) or LuceneBackend._is_field_not_exists_condition(cond)
+
     def convert_condition_field_eq_field(
         self, cond: SigmaFieldReference, state: ConversionState
     ) -> Any:
@@ -238,24 +265,34 @@ class LuceneBackend(LuceneRegexMixin, TextQueryBackend):
     def convert_condition_not(
         self, cond: ConditionNOT, state: ConversionState
     ) -> Union[str, DeferredQueryExpression]:
-        """When checking if a field is not null, convert "NOT NOT _exists_:field" to "_exists_:field"."""
-        if LuceneBackend._is_field_null_condition(cond.args[0]):
-            return f"_exists_:{cond.args[0].field}"
+        """
+        When negating a null or not-exists check on a field, convert
+        "NOT NOT _exists_:field" to "_exists_:field".
+        """
+        if LuceneBackend._is_negated_field_condition(cond.args[0]):
+            return self.field_exists_expression.format(
+                field=self.escape_and_quote_field(cond.args[0].field)
+            )
 
         return super().convert_condition_not(cond, state)
 
     def convert_condition_field_eq_val_cidr(
         self, cond: ConditionFieldEqualsValueExpression, state: ConversionState
     ) -> Union[str, DeferredQueryExpression]:
-        if ":" in cond.value.cidr:
-            return (
-                super()
-                .convert_condition_field_eq_val_cidr(cond, state)
-                .replace(":", r"\:")
-                .replace(r"\:", ":", 1)
+        if getattr(cond.value.network.network_address, "scope_id", None) is not None:
+            # An IPv6 zone ID ("fe80::1%eth0") is free text that would end up in the query.
+            raise SigmaFeatureNotSupportedByBackendError(
+                "CIDR values with an IPv6 zone ID are not supported by the Lucene backend.",
+                source=cond.source,
             )
-        else:
-            return super().convert_condition_field_eq_val_cidr(cond, state)
+        # pySigma fills cidr_expression with the raw field name, so the field is escaped here
+        # like in every other expression. The colons of an IPv6 network are escaped.
+        network = cond.value.network
+        return self.cidr_expression.format(
+            field=self.escape_and_quote_field(cond.field),
+            network=str(network.network_address).replace(":", r"\:"),
+            prefixlen=network.prefixlen,
+        )
 
     def convert_condition_field_eq_expansion(
         self, cond: ConditionFieldEqualsValueExpression, state: ConversionState
@@ -274,17 +311,17 @@ class LuceneBackend(LuceneRegexMixin, TextQueryBackend):
         if self.decide_convert_condition_as_in_expression(or_cond, state):
             return self.convert_condition_as_in_expression(or_cond, state)
         else:
-            return self.convert_condition_or(cond, state)
+            return self.convert_condition_or(or_cond, state)
 
     def compare_precedence(self, outer: ConditionItem, inner: ConditionItem) -> bool:
-        """Override precedence check for null field conditions."""
-        if isinstance(inner, ConditionNOT) and LuceneBackend._is_field_null_condition(
+        """Override precedence check for null and not-exists field conditions."""
+        if isinstance(inner, ConditionNOT) and self._is_negated_field_condition(
             inner.args[0]
         ):
             # inner will turn into "_exists_:field", no parentheses needed
             return True
 
-        if LuceneBackend._is_field_null_condition(inner):
+        if self._is_negated_field_condition(inner):
             # inner will turn into "NOT _exists_:field", force parentheses
             return False
 
@@ -293,12 +330,19 @@ class LuceneBackend(LuceneRegexMixin, TextQueryBackend):
     def convert_value_str(self, s: SigmaString, state: ConversionState) -> str:
         # Phrase-quote multi-word plain values so the query_string parser treats
         # them as phrase queries rather than splitting on whitespace.
-        if not s.contains_special() and " " in str(s):
+        # Plain values with a leading < or > are phrase-quoted too: the query_string parser
+        # turns field:\<5 into a range query even when the bracket is escaped.
+        if not s.contains_special() and (
+            " " in str(s) or str(s).startswith(("<", ">"))
+        ):
             converted = s.convert(
                 self.escape_char,
                 self.wildcard_multi,
                 self.wildcard_single,
-                self.str_quote + self.add_escaped.replace(" ", ""),
+                self.str_quote
+                + "".join(
+                    c for c in self.add_escaped if c not in self.query_string_whitespace
+                ),
                 self.filter_chars,
             )
             return self.str_quote + converted + self.str_quote
@@ -406,10 +450,24 @@ class LuceneBackend(LuceneRegexMixin, TextQueryBackend):
                 }
             }
 
-        If no group fields are provided the leaf aggs are returned as-is.
+        Without group fields, the leaf aggs are wrapped in a ``filters``
+        aggregation with a single bucket for all matched events, because a
+        ``bucket_selector`` must sit inside a multi-bucket aggregation::
+
+            {
+                "all_events": {
+                    "filters": {"filters": {"all": {"match_all": {}}}},
+                    "aggs": { ...leaf_aggs... }
+                }
+            }
         """
         if not group_fields:
-            return leaf_aggs
+            return {
+                "all_events": {
+                    "filters": {"filters": {"all": {"match_all": {}}}},
+                    "aggs": leaf_aggs,
+                }
+            }
 
         # Build inside-out: start with the innermost field
         current_aggs = leaf_aggs

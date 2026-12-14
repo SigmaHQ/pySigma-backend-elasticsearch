@@ -15,7 +15,12 @@ from typing import (
 
 from sigma.conversion.state import ConversionState
 from sigma.rule import SigmaRule, SigmaRuleTag
-from sigma.correlations import SigmaCorrelationRule
+from sigma.correlations import (
+    SigmaCorrelationRule,
+    SigmaCorrelationCondition,
+    SigmaCorrelationConditionOperator,
+    SigmaCorrelationTimespan,
+)
 from sigma.conversion.base import TextQueryBackend
 from sigma.backends.elasticsearch.lucene_regex import LuceneRegexMixin
 from sigma.conversion.deferred import DeferredQueryExpression
@@ -25,6 +30,7 @@ from sigma.conditions import (
     ConditionOR,
     ConditionNOT,
     ConditionFieldEqualsValueExpression,
+    ConditionValueExpression,
 )
 from sigma.types import (
     CompareOperators,
@@ -80,17 +86,13 @@ class EqlBackend(LuceneRegexMixin, TextQueryBackend):
     # Token inserted between field and value (without separator)
     eq_token: ClassVar[str] = ":"
 
+    # Field names that are not plain (dotted) identifiers are quoted with backticks.
     field_quote: ClassVar[str] = "`"
-    field_quote_pattern: ClassVar[Pattern] = re.compile(r"^\d.*|.*[\s-].*")
-    field_quote_pattern_negation: ClassVar[bool] = False
-    # String output
-    # Fields
-    # No quoting of field names
-    # Escaping
-    # Character to escape particular parts defined in field_escape_pattern.
-    # field_escape: ClassVar[str] = ""
-    # All matches of this pattern are prepended with the string contained in field_escape.
-    # field_escape_pattern: ClassVar[Pattern] = re.compile("[\\s*]")
+    field_quote_pattern: ClassVar[Pattern] = re.compile(r"^(?:[^\W\d]|@)[\w.@]*$")
+    field_quote_pattern_negation: ClassVar[bool] = True
+    # A backtick inside a quoted field name is escaped by doubling it.
+    field_escape: ClassVar[str] = "`"
+    field_escape_quote: ClassVar[bool] = True
 
     # Values
     # string quoting character (added as escaping character)
@@ -195,16 +197,10 @@ class EqlBackend(LuceneRegexMixin, TextQueryBackend):
         # "sample": "sample {condition} \n [{search}] {aggregate}",
     }
 
-    temporal_correlation_query: ClassVar[Dict[str, str]] = {
-        "sequence": "sample {groupby} \n {search} "
-    }
     temporal_ordered_correlation_query: ClassVar[Dict[str, str]] = {
         "sequence": "sequence {groupby} with maxspan={timespan} \n {search} {aggregate} {condition}"
     }
 
-    temporal_aggregation_expression: ClassVar[Dict[str, str]] = {
-        "sequence": "by {field}",
-    }
     temporal_ordered_aggregation_expression: ClassVar[Dict[str, str]] = {
         "sequence": "by {field}"
     }
@@ -212,22 +208,19 @@ class EqlBackend(LuceneRegexMixin, TextQueryBackend):
     event_count_condition_expression: ClassVar[Dict[str, str]] = {
         "sequence": "with runs={count}"
     }
-    temporal_condition_expression: ClassVar[Dict[str, str]] = {
-        "sequence": "with runs={count}"
-    }
     temporal_ordered_condition_expression: ClassVar[Dict[str, str]] = {
         "sequence": "with runs={count}"
     }
+    # Bounds of the EQL "with runs" value. Elasticsearch accepts 1 to 100, but a sequence needs
+    # at least two items, so a single repeated item needs at least two runs.
+    event_count_runs_min: ClassVar[int] = 2
+    event_count_runs_max: ClassVar[int] = 100
     groupby_expression_nofield: ClassVar = {"sequence": ""}
     groupby_expression: ClassVar[Dict[str, str]] = {"sequence": "by {fields}"}
     groupby_field_expression: ClassVar[Dict[str, str]] = {"sequence": "{field}"}
     groupby_field_expression_joiner: ClassVar[Dict[str, str]] = {"sequence": ", "}
 
-    # Value not bound to a field
-    # Expression for string value not bound to a field as format string with placeholder {value}
-    unbound_value_str_expression: ClassVar[str] = "{value}"
-    # Expression for number value not bound to a field as format string with placeholder {value}
-    unbound_value_num_expression: ClassVar[str] = "{value}"
+    # Values not bound to a field (keywords) are rejected, see convert_condition_val_str.
 
     def __init__(
         self,
@@ -282,6 +275,56 @@ class EqlBackend(LuceneRegexMixin, TextQueryBackend):
             cond.value, SigmaNull
         )
 
+    def _reject_keyword(self, cond: ConditionValueExpression) -> None:
+        raise SigmaFeatureNotSupportedByBackendError(
+            "Keyword (unbound value) searches are not supported by the EQL backend: EQL has no "
+            "full-text search, a bare string is not a valid condition.",
+            source=cond.source,
+        )
+
+    def convert_condition_val_str(
+        self, cond: ConditionValueExpression, state: ConversionState
+    ) -> str:
+        self._reject_keyword(cond)
+
+    def convert_condition_val_num(
+        self, cond: ConditionValueExpression, state: ConversionState
+    ) -> str:
+        self._reject_keyword(cond)
+
+    def convert_condition_val_re(
+        self, cond: ConditionValueExpression, state: ConversionState
+    ) -> str:
+        self._reject_keyword(cond)
+
+    def convert_correlation_temporal_rule(
+        self,
+        rule: SigmaCorrelationRule,
+        output_format: Optional[str] = None,
+        method: str = "default",
+    ) -> List[str]:
+        """Unordered temporal correlations have no valid EQL equivalent: a sequence enforces the
+        order, and a sample has no time window (maxspan) and requires a join key."""
+        raise SigmaFeatureNotSupportedByBackendError(
+            "Temporal correlation rules are not supported by the EQL backend: EQL samples have no "
+            "time window. Use temporal_ordered (EQL sequence) if the order of events is known.",
+            source=rule.source,
+        )
+
+    def convert_timespan(
+        self,
+        timespan: SigmaCorrelationTimespan,
+        output_format: Optional[str] = None,
+        method: Optional[str] = None,
+    ) -> str:
+        """EQL maxspan only accepts the units ms, s, m, h and d. Weeks are converted to days,
+        months and years (no fixed length) to seconds as defined by pySigma."""
+        if timespan.unit in ("s", "m", "h", "d"):
+            return f"{timespan.count}{timespan.unit}"
+        if timespan.unit == "w":
+            return f"{timespan.count * 7}d"
+        return f"{timespan.seconds}s"
+
     def is_ip(self, value: ConditionFieldEqualsValueExpression) -> bool:
         try:
             ipaddress.ip_address(value)
@@ -306,13 +349,13 @@ class EqlBackend(LuceneRegexMixin, TextQueryBackend):
         if self.decide_convert_condition_as_in_expression(or_cond, state):
             return self.convert_condition_as_in_expression(or_cond, state)
         else:
-            return self.convert_condition_or(cond, state)
+            return self.convert_condition_or(or_cond, state)
 
     def convert_condition_field_eq_field(
         self, cond: SigmaFieldReference, state: ConversionState
     ) -> Any:
         raise SigmaFeatureNotSupportedByBackendError(
-            "ES Lucene backend can't handle field references."
+            "ES EQL backend can't handle field references."
         )
 
     def convert_condition_field_eq_val_str(
@@ -419,10 +462,69 @@ class EqlBackend(LuceneRegexMixin, TextQueryBackend):
     ) -> Union[str, DeferredQueryExpression]:
         """When checking if a field is not null, convert "NOT NOT _exists_:field" to "_exists_:field"."""
         if EqlBackend._is_field_null_condition(cond.args[0]):
-            # return f"_exists_:{cond.args[0].field}"
-            return f"?{cond.args[0].field} != null"
+            return f"?{self.escape_and_quote_field(cond.args[0].field)} != null"
 
         return super().convert_condition_not(cond, state)
+
+    def convert_condition_field_eq_val_cidr(
+        self, cond: ConditionFieldEqualsValueExpression, state: ConversionState
+    ) -> Union[str, DeferredQueryExpression]:
+        if getattr(cond.value.network.network_address, "scope_id", None) is not None:
+            # An IPv6 zone ID ("fe80::1%eth0") is free text that would end up in the query.
+            raise SigmaFeatureNotSupportedByBackendError(
+                "CIDR values with an IPv6 zone ID are not supported by the EQL backend.",
+                source=cond.source,
+            )
+        # pySigma fills cidr_expression with the raw field name, so the field is quoted here
+        # like in every other expression.
+        network = cond.value.network
+        return self.cidr_expression.format(
+            field=self.escape_and_quote_field(cond.field),
+            network=network.network_address,
+            prefixlen=network.prefixlen,
+        )
+
+    def convert_correlation_condition_from_template(
+        self,
+        cond: Any,
+        referenced_rules: Any,
+        correlation_type: Any,
+        method: str,
+    ) -> str:
+        """
+        EQL expresses an event count only as "with runs=n", which matches n consecutive events,
+        i.e. "at least n". Map the Sigma condition operator to a runs value and reject operators
+        and counts that "with runs" cannot express, instead of silently ignoring the operator.
+        """
+        if correlation_type != "event_count":
+            return super().convert_correlation_condition_from_template(
+                cond, referenced_rules, correlation_type, method
+            )
+
+        if not isinstance(cond, SigmaCorrelationCondition):
+            raise SigmaFeatureNotSupportedByBackendError(
+                "Extended event_count correlation conditions are not supported by the EQL backend."
+            )
+        if cond.op == SigmaCorrelationConditionOperator.GTE:
+            runs = cond.count
+        elif cond.op == SigmaCorrelationConditionOperator.GT:
+            runs = cond.count + 1
+        else:
+            raise SigmaFeatureNotSupportedByBackendError(
+                f"The EQL backend supports only the gte and gt operators in event_count correlation "
+                f"conditions, not {cond.op.name.lower()}."
+            )
+        if not self.event_count_runs_min <= runs <= self.event_count_runs_max:
+            raise SigmaFeatureNotSupportedByBackendError(
+                f"The EQL backend requires event_count correlation conditions that result in "
+                f"{self.event_count_runs_min} to {self.event_count_runs_max} runs, "
+                f"the condition results in {runs}."
+            )
+
+        return self._format_template(
+            self.event_count_condition_expression[method],
+            count=runs,
+        )
 
     def compare_precedence(self, outer: ConditionItem, inner: ConditionItem) -> bool:
         """Override precedence check for null field conditions."""
