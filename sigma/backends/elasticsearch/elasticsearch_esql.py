@@ -489,6 +489,17 @@ class ESQLBackend(LuceneRegexMixin, TextQueryBackend):
             return self.quote_string(converted)
         return converted
 
+    @staticmethod
+    def escape_line_breaks(s: str) -> str:
+        """ES|QL rejects raw line breaks in a quoted string: write them as \\n and \\r."""
+        return s.replace("\n", "\\n").replace("\r", "\\r")
+
+    def quote_string(self, s: str) -> str:
+        return super().quote_string(self.escape_line_breaks(s))
+
+    def convert_value_re(self, r, state):
+        return self.escape_line_breaks(super().convert_value_re(r, state))
+
     def __init__(
         self,
         processing_pipeline: Optional[
