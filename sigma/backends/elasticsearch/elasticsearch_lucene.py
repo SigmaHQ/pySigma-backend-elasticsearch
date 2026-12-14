@@ -330,7 +330,11 @@ class LuceneBackend(LuceneRegexMixin, TextQueryBackend):
     def convert_value_str(self, s: SigmaString, state: ConversionState) -> str:
         # Phrase-quote multi-word plain values so the query_string parser treats
         # them as phrase queries rather than splitting on whitespace.
-        if not s.contains_special() and " " in str(s):
+        # Plain values with a leading < or > are phrase-quoted too: the query_string parser
+        # turns field:\<5 into a range query even when the bracket is escaped.
+        if not s.contains_special() and (
+            " " in str(s) or str(s).startswith(("<", ">"))
+        ):
             converted = s.convert(
                 self.escape_char,
                 self.wildcard_multi,
@@ -446,10 +450,24 @@ class LuceneBackend(LuceneRegexMixin, TextQueryBackend):
                 }
             }
 
-        If no group fields are provided the leaf aggs are returned as-is.
+        Without group fields, the leaf aggs are wrapped in a ``filters``
+        aggregation with a single bucket for all matched events, because a
+        ``bucket_selector`` must sit inside a multi-bucket aggregation::
+
+            {
+                "all_events": {
+                    "filters": {"filters": {"all": {"match_all": {}}}},
+                    "aggs": { ...leaf_aggs... }
+                }
+            }
         """
         if not group_fields:
-            return leaf_aggs
+            return {
+                "all_events": {
+                    "filters": {"filters": {"all": {"match_all": {}}}},
+                    "aggs": leaf_aggs,
+                }
+            }
 
         # Build inside-out: start with the innermost field
         current_aggs = leaf_aggs
