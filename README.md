@@ -361,6 +361,59 @@ The output can be imported directly into Kibana as a Detection Rule.
 
 > To be continued...
 
+## Field Types (`set_elastic_type`)
+
+Elasticsearch matches a value differently depending on the mapping type of the field. `keyword`,
+`constant_keyword` and `wildcard` fields store the whole value as one term, while `text` and
+`match_only_text` fields are analyzed: the value is split into lowercased terms at index time. A
+query generated for one field type can therefore match too much or nothing on another. For
+example, `winlog.channel:Microsoft\-Windows\-Sysmon\/Operational` matches exactly on a
+`keyword` field, but on a `text` field it matches every value that contains one of the terms
+`microsoft`, `windows`, `sysmon` or `operational`.
+
+The `set_elastic_type` transformation declares the type of fields. Restrict it to fields with
+field name conditions and put it after all field name mappings, e.g. in an own pipeline with a
+higher priority than the ECS pipelines:
+
+```yaml
+name: Elasticsearch field types
+priority: 100
+transformations:
+  - id: text_fields
+    type: set_elastic_type
+    elastic_type: text
+    field_name_conditions:
+      - type: include_fields
+        fields:
+          - winlog.channel
+          - message
+```
+
+```
+sigma convert -t lucene -p ecs_windows -p field_types.yml rules/windows/sysmon/sysmon_config_modification.yml
+winlog.channel:"Microsoft-Windows-Sysmon/Operational" AND event.code:16
+```
+
+The type is currently used by the Lucene and ElastAlert backends. Fields without a declared type
+and fields of the types `keyword`, `constant_keyword` and `wildcard` are converted as before. For
+`text` and `match_only_text` fields, string values are converted as follows:
+
+| Sigma value | Query |
+|---|---|
+| plain value, e.g. `C:\Windows\System32\cmd.exe` | phrase query: `"C:\\Windows\\System32\\cmd.exe"` |
+| value with wildcards, parts containing several terms, e.g. contains `with spaces` | phrase query of the part: `"with spaces"` |
+| value with wildcards, parts that are a single term, e.g. startswith `value` | wildcard query: `value*` |
+| several parts, e.g. `C:\Windows\\*\cmd.exe` | all parts: `("C:\\Windows\\" AND "\\cmd.exe")` |
+
+ES|QL queries match whole field values for all of these types, and EQL doesn't support `text`
+fields, so these backends don't use the declared type.
+
+Matching on analyzed fields is an approximation of the Sigma semantics: a phrase also matches if the
+field contains further terms before or after it, a wildcard is matched against single terms, and a
+wildcard in the middle of a value is matched as two separate parts. Regular expressions are matched
+against single terms by Elasticsearch. Where exact matching is required, map the field to a
+`keyword` or `wildcard` field (or a `keyword` multi-field) instead.
+
 ## Known Limitations
 
 ### ES|QL Correlation Rules: Static Time Boundaries
