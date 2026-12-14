@@ -51,7 +51,7 @@ def test_cidr_zone_id_rejected(backend, value):
         (EqlBackend, 'any where cidrMatch(fieldA, "fe80::/64")'),
         (
             ESQLBackend,
-            'from * metadata _id, _index, _version | where cidr_match(fieldA, "fe80::/64")',
+            'from * metadata _id, _index, _version | where cidr_match(`fieldA`, "fe80::/64")',
         ),
     ],
 )
@@ -66,7 +66,7 @@ def test_cidr_ipv6_without_zone_unchanged(backend, expected):
         (EqlBackend, 'any where cidrMatch(fieldA, "10.0.0.0/8")'),
         (
             ESQLBackend,
-            'from * metadata _id, _index, _version | where cidr_match(fieldA, "10.0.0.0/8")',
+            'from * metadata _id, _index, _version | where cidr_match(`fieldA`, "10.0.0.0/8")',
         ),
     ],
 )

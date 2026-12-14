@@ -52,7 +52,7 @@ def test_ecs_values_to_str():
         """
             )
         ) == [
-            'from * metadata _id, _index, _version | where to_lower(winlog.channel)=="security" and event.code=="123" and cidr_match(destination.ip, "192.168.0.0/16") and destination.port==80'
+            'from * metadata _id, _index, _version | where to_lower(`winlog.channel`)=="security" and `event.code`=="123" and cidr_match(`destination.ip`, "192.168.0.0/16") and `destination.port`==80'
         ]
     )
 
@@ -73,7 +73,7 @@ def test_ecs_network_direction_str_egress():
         """
             )
         ) == [
-            'from * metadata _id, _index, _version | where to_lower(network.direction)=="egress"'
+            'from * metadata _id, _index, _version | where to_lower(`network.direction`)=="egress"'
         ]
     )
 
@@ -94,7 +94,7 @@ def test_ecs_network_direction_str_ingress():
         """
             )
         ) == [
-            'from * metadata _id, _index, _version | where to_lower(network.direction)=="ingress"'
+            'from * metadata _id, _index, _version | where to_lower(`network.direction`)=="ingress"'
         ]
     )
 

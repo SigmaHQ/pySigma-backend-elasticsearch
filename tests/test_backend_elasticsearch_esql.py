@@ -28,7 +28,7 @@ def test_elasticsearch_esql_and_expression(esql_backend: ESQLBackend):
             )
         )
         == [
-            'from * metadata _id, _index, _version | where to_lower(fieldA)=="valuea" and to_lower(fieldB)=="valueb"'
+            'from * metadata _id, _index, _version | where to_lower(`fieldA`)=="valuea" and to_lower(`fieldB`)=="valueb"'
         ]
     )
 
@@ -53,7 +53,7 @@ def test_elasticsearch_esql_or_expression(esql_backend: ESQLBackend):
             )
         )
         == [
-            'from * metadata _id, _index, _version | where to_lower(fieldA)=="valuea" or to_lower(fieldB)=="valueb"'
+            'from * metadata _id, _index, _version | where to_lower(`fieldA`)=="valuea" or to_lower(`fieldB`)=="valueb"'
         ]
     )
 
@@ -81,7 +81,7 @@ def test_elasticsearch_esql_and_or_expression(esql_backend: ESQLBackend):
             )
         )
         == [
-            'from * metadata _id, _index, _version | where (to_lower(fieldA) in ("valuea1", "valuea2")) and (to_lower(fieldB) in ("valueb1", "valueb2"))'
+            'from * metadata _id, _index, _version | where (to_lower(`fieldA`) in ("valuea1", "valuea2")) and (to_lower(`fieldB`) in ("valueb1", "valueb2"))'
         ]
     )
 
@@ -108,7 +108,7 @@ def test_elasticsearch_esql_or_and_expression(esql_backend: ESQLBackend):
             )
         )
         == [
-            'from * metadata _id, _index, _version | where to_lower(fieldA)=="valuea1" and to_lower(fieldB)=="valueb1" or to_lower(fieldA)=="valuea2" and to_lower(fieldB)=="valueb2"'
+            'from * metadata _id, _index, _version | where to_lower(`fieldA`)=="valuea1" and to_lower(`fieldB`)=="valueb1" or to_lower(`fieldA`)=="valuea2" and to_lower(`fieldB`)=="valueb2"'
         ]
     )
 
@@ -134,7 +134,7 @@ def test_elasticsearch_esql_in_expression(esql_backend: ESQLBackend):
             )
         )
         == [
-            'from * metadata _id, _index, _version | where to_lower(fieldA) in ("valuea", "valueb", "valuec")'
+            'from * metadata _id, _index, _version | where to_lower(`fieldA`) in ("valuea", "valueb", "valuec")'
         ]
     )
 
@@ -160,7 +160,7 @@ def test_elasticsearch_esql_wildcard_expressions(esql_backend: ESQLBackend):
             )
         )
         == [
-            'from * metadata _id, _index, _version | where to_lower(fieldA) like "val*a" or ends_with(to_lower(fieldA), "valueb") or starts_with(to_lower(fieldA), "valuec")'
+            'from * metadata _id, _index, _version | where to_lower(`fieldA`) like "val*a" or ends_with(to_lower(`fieldA`), "valueb") or starts_with(to_lower(`fieldA`), "valuec")'
         ]
     )
 
@@ -185,7 +185,7 @@ def test_elasticsearch_esql_like_backslash(esql_backend: ESQLBackend):
             )
         )
         == [
-            r'from * metadata _id, _index, _version | where to_lower(Image) like "*\\\\users\\\\public\\\\*"'
+            r'from * metadata _id, _index, _version | where to_lower(`Image`) like "*\\\\users\\\\public\\\\*"'
         ]
     )
 
@@ -209,7 +209,7 @@ def test_elasticsearch_esql_like_literal_wildcards(esql_backend: ESQLBackend):
         """
             )
         )
-        == [r'from * metadata _id, _index, _version | where to_lower(fieldA) like "a\\*b\\?c*d"']
+        == [r'from * metadata _id, _index, _version | where to_lower(`fieldA`) like "a\\*b\\?c*d"']
     )
 
 
@@ -234,7 +234,7 @@ def test_elasticsearch_esql_backslash_without_like(esql_backend: ESQLBackend):
             )
         )
         == [
-            r'from * metadata _id, _index, _version | where to_lower(Image)=="c:\\users\\public\\a.exe" or starts_with(to_lower(Image), "c:\\users\\") or ends_with(to_lower(Image), "\\public\\a.exe")'
+            r'from * metadata _id, _index, _version | where to_lower(`Image`)=="c:\\users\\public\\a.exe" or starts_with(to_lower(`Image`), "c:\\users\\") or ends_with(to_lower(`Image`), "\\public\\a.exe")'
         ]
     )
 
@@ -263,7 +263,7 @@ def test_elasticsearch_esql_literal_wildcards_not_escaped(esql_backend: ESQLBack
             )
         )
         == [
-            'from * metadata _id, _index, _version | where to_lower(fieldA)=="a*b" and to_lower(fieldB)=="a?b" and starts_with(to_lower(fieldC), "a*b") and ends_with(to_lower(fieldD), "a?b") and (to_lower(fieldE) in ("a*b", "c?d"))'
+            'from * metadata _id, _index, _version | where to_lower(`fieldA`)=="a*b" and to_lower(`fieldB`)=="a?b" and starts_with(to_lower(`fieldC`), "a*b") and ends_with(to_lower(`fieldD`), "a?b") and (to_lower(`fieldE`) in ("a*b", "c?d"))'
         ]
     )
 
@@ -288,7 +288,7 @@ def test_elasticsearch_esql_literal_backslash_and_quote_escaped(esql_backend: ES
             )
         )
         == [
-            r'from * metadata _id, _index, _version | where to_lower(fieldA)=="c:\\windows\\cmd.exe" and ends_with(to_lower(fieldB), "\\cmd.exe") and to_lower(fieldC)=="a\"b"'
+            r'from * metadata _id, _index, _version | where to_lower(`fieldA`)=="c:\\windows\\cmd.exe" and ends_with(to_lower(`fieldB`), "\\cmd.exe") and to_lower(`fieldC`)=="a\"b"'
         ]
     )
 
@@ -318,7 +318,7 @@ def test_elasticsearch_esql_case_insensitive_default(esql_backend: ESQLBackend):
             )
         )
         == [
-            r'from * metadata _id, _index, _version | where to_lower(fieldA)=="valuea" and starts_with(to_lower(fieldB), "c:\\windows\\") and ends_with(to_lower(fieldC), "\\cmd.exe") and to_lower(fieldD) like "*something*" and to_lower(fieldE) like "a*b?c" and to_lower(`field name`)=="value"'
+            r'from * metadata _id, _index, _version | where to_lower(`fieldA`)=="valuea" and starts_with(to_lower(`fieldB`), "c:\\windows\\") and ends_with(to_lower(`fieldC`), "\\cmd.exe") and to_lower(`fieldD`) like "*something*" and to_lower(`fieldE`) like "a*b?c" and to_lower(`field name`)=="value"'
         ]
     )
 
@@ -350,7 +350,7 @@ def test_elasticsearch_esql_case_insensitive_without_letters(
             )
         )
         == [
-            'from * metadata _id, _index, _version | where fieldA=="4624" and fieldB=="10.0.0.1" and starts_with(fieldC, "192.168.") and (fieldD in ("1", 2))'
+            'from * metadata _id, _index, _version | where `fieldA`=="4624" and `fieldB`=="10.0.0.1" and starts_with(`fieldC`, "192.168.") and (`fieldD` in ("1", 2))'
         ]
     )
 
@@ -383,7 +383,7 @@ def test_elasticsearch_esql_case_insensitive_in_expression(
             )
         )
         == [
-            'from * metadata _id, _index, _version | where (to_lower(fieldA) in ("valuea", "123")) and (to_lower(fieldB)=="valueb" or fieldB==123)'
+            'from * metadata _id, _index, _version | where (to_lower(`fieldA`) in ("valuea", "123")) and (to_lower(`fieldB`)=="valueb" or `fieldB`==123)'
         ]
     )
 
@@ -411,7 +411,7 @@ def test_elasticsearch_esql_cased(esql_backend: ESQLBackend):
             )
         )
         == [
-            r'from * metadata _id, _index, _version | where fieldA=="ValueA" and starts_with(fieldB, "C:\\Windows\\") and ends_with(fieldC, "\\Cmd.EXE") and fieldD like "*Some\\\\Thing*" and fieldE like "A*B?C"'
+            r'from * metadata _id, _index, _version | where `fieldA`=="ValueA" and starts_with(`fieldB`, "C:\\Windows\\") and ends_with(`fieldC`, "\\Cmd.EXE") and `fieldD` like "*Some\\\\Thing*" and `fieldE` like "A*B?C"'
         ]
     )
 
@@ -442,7 +442,7 @@ def test_elasticsearch_esql_cased_in_expression(esql_backend: ESQLBackend):
             )
         )
         == [
-            'from * metadata _id, _index, _version | where (fieldA in ("ValueA", "ValueB")) and (fieldB=="ValueC" or to_lower(fieldB)=="valued")'
+            'from * metadata _id, _index, _version | where (`fieldA` in ("ValueA", "ValueB")) and (`fieldB`=="ValueC" or to_lower(`fieldB`)=="valued")'
         ]
     )
 
@@ -466,7 +466,7 @@ def test_elasticsearch_esql_regex_query(esql_backend: ESQLBackend):
             )
         )
         == [
-            'from * metadata _id, _index, _version | where fieldA rlike ".*(foo.*bar).*" and to_lower(fieldB)=="foo"'
+            'from * metadata _id, _index, _version | where `fieldA` rlike ".*(foo.*bar).*" and to_lower(`fieldB`)=="foo"'
         ]
     )
 
@@ -489,7 +489,7 @@ def test_elasticsearch_esql_cidr_query(esql_backend: ESQLBackend):
             )
         )
         == [
-            'from * metadata _id, _index, _version | where cidr_match(field, "192.168.0.0/16")'
+            'from * metadata _id, _index, _version | where cidr_match(`field`, "192.168.0.0/16")'
         ]
     )
 
@@ -497,10 +497,10 @@ def test_elasticsearch_esql_cidr_query(esql_backend: ESQLBackend):
 @pytest.mark.parametrize(
     "modifier,expected",
     [
-        ("", r'to_lower(s)=="line1\nline2\rcr"'),
-        ("|contains", r'to_lower(s) like "*line1\nline2\rcr*"'),
-        ("|startswith", r'starts_with(to_lower(s), "line1\nline2\rcr")'),
-        ("|re", r's rlike ".*(line1\nline2\rcr).*"'),
+        ("", r'to_lower(`s`)=="line1\nline2\rcr"'),
+        ("|contains", r'to_lower(`s`) like "*line1\nline2\rcr*"'),
+        ("|startswith", r'starts_with(to_lower(`s`), "line1\nline2\rcr")'),
+        ("|re", r'`s` rlike ".*(line1\nline2\rcr).*"'),
     ],
 )
 def test_elasticsearch_esql_line_breaks(esql_backend: ESQLBackend, modifier, expected):
@@ -579,7 +579,7 @@ def test_elasticsearch_esql_set_state_index_string(esql_backend: ESQLBackend):
             )
         )
         == [
-            'from logs-test-* metadata _id, _index, _version | where to_lower(fieldA)=="valuea" and to_lower(fieldB)=="valueb"'
+            'from logs-test-* metadata _id, _index, _version | where to_lower(`fieldA`)=="valuea" and to_lower(`fieldB`)=="valueb"'
         ]
     )
 
@@ -621,7 +621,7 @@ def test_elasticsearch_esql_set_state_index_list(esql_backend: ESQLBackend):
             )
         )
         == [
-            'from logs-test1-*,logs-test2-* metadata _id, _index, _version | where to_lower(fieldA)=="valuea" and to_lower(fieldB)=="valueb"'
+            'from logs-test1-*,logs-test2-* metadata _id, _index, _version | where to_lower(`fieldA`)=="valuea" and to_lower(`fieldB`)=="valueb"'
         ]
     )
 
@@ -694,7 +694,7 @@ detection:
             )
         )
         == [
-            'from logs-test1-*,logs-test2-*,logs-test3-* metadata _id, _index, _version | where (to_lower(fieldA)=="valuea") or (to_lower(fieldB)=="valueb")\n| eval timebucket=date_trunc(15minutes, @timestamp) | stats value_count=count_distinct(User) by timebucket, field\n| where value_count > 5'
+            'from logs-test1-*,logs-test2-*,logs-test3-* metadata _id, _index, _version | where (to_lower(`fieldA`)=="valuea") or (to_lower(`fieldB`)=="valueb")\n| eval timebucket=date_trunc(15minutes, @timestamp) | stats value_count=count_distinct(`User`) by timebucket, `field`\n| where value_count > 5'
         ]
     )
 
@@ -735,7 +735,7 @@ def test_elasticsearch_esql_set_state_index_list_single(esql_backend: ESQLBacken
             )
         )
         == [
-            'from logs-test-* metadata _id, _index, _version | where to_lower(fieldA)=="valuea" and to_lower(fieldB)=="valueb"'
+            'from logs-test-* metadata _id, _index, _version | where to_lower(`fieldA`)=="valuea" and to_lower(`fieldB`)=="valueb"'
         ]
     )
 
@@ -777,7 +777,7 @@ def test_elasticsearch_esql_set_state_index_list_deduplicate(esql_backend: ESQLB
             )
         )
         == [
-            'from logs-test-* metadata _id, _index, _version | where to_lower(fieldA)=="valuea" and to_lower(fieldB)=="valueb"'
+            'from logs-test-* metadata _id, _index, _version | where to_lower(`fieldA`)=="valuea" and to_lower(`fieldB`)=="valueb"'
         ]
     )
 
@@ -819,7 +819,7 @@ def test_elasticsearch_esql_set_state_index_list_wildcard(esql_backend: ESQLBack
             )
         )
         == [
-            'from * metadata _id, _index, _version | where to_lower(fieldA)=="valuea" and to_lower(fieldB)=="valueb"'
+            'from * metadata _id, _index, _version | where to_lower(`fieldA`)=="valuea" and to_lower(`fieldB`)=="valueb"'
         ]
     )
 
@@ -849,7 +849,7 @@ def test_elasticsearch_esql_ndjson(esql_backend: ESQLBackend):
             "hideChart": False,
             "isTextBasedQuery": True,
             "kibanaSavedObjectMeta": {
-                "searchSourceJSON": '{"query": {"esql": "from * metadata _id, _index, _version | where to_lower(fieldA)==\\"valuea\\" and to_lower(fieldB)==\\"valueb\\""}, "index": {"title": "*", "timeFieldName": "@timestamp", "sourceFilters": [], "type": "esql", "fieldFormats": {}, "runtimeFieldMap": {}, "allowNoIndex": false, "name": "*", "allowHidden": false}, "filter": []}'
+                "searchSourceJSON": '{"query": {"esql": "from * metadata _id, _index, _version | where to_lower(`fieldA`)==\\"valuea\\" and to_lower(`fieldB`)==\\"valueb\\""}, "index": {"title": "*", "timeFieldName": "@timestamp", "sourceFilters": [], "type": "esql", "fieldFormats": {}, "runtimeFieldMap": {}, "allowNoIndex": false, "name": "*", "allowHidden": false}, "filter": []}'
             },
             "sort": [["@timestamp", "desc"]],
             "timeRestore": False,
@@ -913,7 +913,7 @@ def test_elasticsearch_esql_siemrule(esql_backend: ESQLBackend):
             "exceptionsList": [],
             "type": "esql",
             "language": "esql",
-            "query": 'from * metadata _id, _index, _version | where to_lower(fieldA)=="valuea" and to_lower(fieldB)=="valueb"',
+            "query": 'from * metadata _id, _index, _version | where to_lower(`fieldA`)=="valuea" and to_lower(`fieldB`)=="valueb"',
         },
         "rule_type_id": "siem.esqlRule",
         "notify_when": "onActiveAlert",
@@ -969,7 +969,7 @@ def test_elasticsearch_esql_siemrule_ndjson(esql_backend: ESQLBackend):
         "setup": "",
         "type": "esql",
         "language": "esql",
-        "query": 'from * metadata _id, _index, _version | where to_lower(fieldA)=="valuea" and to_lower(fieldB)=="valueb"',
+        "query": 'from * metadata _id, _index, _version | where to_lower(`fieldA`)=="valuea" and to_lower(`fieldB`)=="valueb"',
         "actions": [],
     }
 
@@ -1071,7 +1071,7 @@ tags:
         "setup": "",
         "type": "esql",
         "language": "esql",
-        "query": 'from * metadata _id, _index, _version | where to_lower(fieldA)=="valuea" and to_lower(fieldB)=="valueb"',
+        "query": 'from * metadata _id, _index, _version | where to_lower(`fieldA`)=="valuea" and to_lower(`fieldB`)=="valueb"',
         "actions": [],
     }
 
