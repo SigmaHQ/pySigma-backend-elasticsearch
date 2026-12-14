@@ -24,7 +24,7 @@ pysigma = "^2.4.0"
 [tool.poetry.group.dev.dependencies]
 pytest = "^9.2"
 pytest-cov = "^7.0"
-coverage = "^7.17"
+coverage = "^7.18"
 requests = "^2.34"
 defusedxml = "^0.7.1"
 
