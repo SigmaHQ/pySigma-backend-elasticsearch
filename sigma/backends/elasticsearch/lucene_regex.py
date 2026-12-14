@@ -45,7 +45,10 @@ determinize" (e.g. a wide bounded repeat such as ``.{6,64}`` after the leading
 """
 
 import re
-from typing import ClassVar, List, Set
+import sys
+from bisect import bisect_left
+from functools import lru_cache
+from typing import ClassVar, List, Set, Tuple
 
 from sigma.exceptions import SigmaFeatureNotSupportedByBackendError
 from sigma.types import SigmaRegularExpressionFlag
@@ -71,6 +74,8 @@ CLASS_ESCAPES = set("dDsSwW")
 # An unbounded "any character" repeat (.* .+ .{n,}) at the start / end of a translated pattern.
 _ANY_REPEAT_START = re.compile(r"\.(\*|\+|\{\d+,\})")
 _ANY_REPEAT_END = re.compile(r"\.(\*|\+|\{\d+,\})$")
+# A {...} that may be a quantifier: only digits and commas between the braces.
+_QUANTIFIER_CANDIDATE = re.compile(r"\{([0-9,]*)\}")
 
 
 def to_lucene_regex(
@@ -339,7 +344,7 @@ def _other_case_range(low: str, high: str, text: str) -> str:
         return low.lower() + "-" + high.lower()
     if not (low.isalpha() or high.isalpha()):
         # A range of punctuation can still contain letters (e.g. !-~).
-        if any(ch.isalpha() for ch in map(chr, range(ord(low), ord(high) + 1))):
+        if _contains_letter(ord(low), ord(high)):
             raise LuceneRegexError(
                 f"Case-insensitive character class range {low}-{high} can't be translated for Lucene: {text}"
             )
@@ -347,6 +352,31 @@ def _other_case_range(low: str, high: str, text: str) -> str:
     raise LuceneRegexError(
         f"Case-insensitive character class range {low}-{high} can't be translated for Lucene: {text}"
     )
+
+
+@lru_cache(maxsize=1)
+def _letter_intervals() -> Tuple[List[int], List[int]]:
+    """Start and end code points of the runs of alphabetic characters, computed once."""
+    starts: List[int] = []
+    ends: List[int] = []
+    previous = False
+    for cp in range(sys.maxunicode + 1):
+        alpha = chr(cp).isalpha()
+        if alpha and not previous:
+            starts.append(cp)
+        elif previous and not alpha:
+            ends.append(cp - 1)
+        previous = alpha
+    if previous:
+        ends.append(sys.maxunicode)
+    return starts, ends
+
+
+def _contains_letter(low: int, high: int) -> bool:
+    """True if a code point in low..high is alphabetic, without visiting every code point."""
+    starts, ends = _letter_intervals()
+    k = bisect_left(ends, low)  # first run of letters that ends at or after low
+    return k < len(starts) and starts[k] <= high
 
 
 def _split_top_level(pattern: str) -> List[str]:
@@ -404,17 +434,24 @@ def _group_end(pattern: str, start: int) -> int:
 
 def _group_start(pattern: str) -> int:
     """Index of the ( opening the group that ends at the last character of pattern."""
-    for start in range(len(pattern) - 1, -1, -1):
-        if (
-            pattern[start] == "("
-            and not _is_escaped(pattern, start)
-            and not _in_class(pattern, start)
-        ):
-            try:
-                if _group_end(pattern, start) == len(pattern) - 1:
-                    return start
-            except LuceneRegexError:
-                pass
+    # One pass from the left: the ( matched by the final ) is on top of the stack.
+    opened: List[int] = []
+    i = 0
+    while i < len(pattern):
+        c = pattern[i]
+        if c == "\\":
+            i += 2
+            continue
+        if c == "[":
+            i = _class_end(pattern, i) + 1
+            continue
+        if c == "(":
+            opened.append(i)
+        elif c == ")" and opened:
+            start = opened.pop()
+            if i == len(pattern) - 1:
+                return start
+        i += 1
     raise LuceneRegexError(f"Unbalanced parentheses in regular expression: {pattern}")
 
 
@@ -439,10 +476,13 @@ def _class_end(pattern: str, start: int) -> int:
 
 def _quantifier_end(pattern: str, start: int):
     """Index of the } closing a {m}, {m,} or {m,n} quantifier at pattern[start], else None."""
-    end = pattern.find("}", start)
-    if end == -1:
+    # Only look at the braces right here: searching for the next } anywhere would rescan
+    # the rest of the pattern for every literal {.
+    match = _QUANTIFIER_CANDIDATE.match(pattern, start)
+    if match is None:
         return None
-    body = pattern[start + 1 : end]
+    end = match.end() - 1
+    body = match.group(1)
     parts = body.split(",")
     if len(parts) == 1 and parts[0].isdigit():
         return end
@@ -476,23 +516,6 @@ def _is_escaped(pattern: str, index: int) -> bool:
         backslashes += 1
         i -= 1
     return backslashes % 2 == 1
-
-
-def _in_class(pattern: str, index: int) -> bool:
-    """True if index is inside a character class."""
-    i = 0
-    while i < len(pattern):
-        if pattern[i] == "\\":
-            i += 2
-            continue
-        if pattern[i] == "[":
-            end = _class_end(pattern, i)
-            if i < index <= end:
-                return True
-            i = end + 1
-            continue
-        i += 1
-    return False
 
 
 class LuceneRegexMixin:
