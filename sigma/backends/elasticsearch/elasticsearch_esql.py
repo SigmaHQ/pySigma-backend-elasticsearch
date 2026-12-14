@@ -491,6 +491,17 @@ class ESQLBackend(LuceneRegexMixin, TextQueryBackend):
             return self.quote_string(converted)
         return converted
 
+    @staticmethod
+    def escape_line_breaks(s: str) -> str:
+        """ES|QL rejects raw line breaks in a quoted string: write them as \\n and \\r."""
+        return s.replace("\n", "\\n").replace("\r", "\\r")
+
+    def quote_string(self, s: str) -> str:
+        return super().quote_string(self.escape_line_breaks(s))
+
+    def convert_value_re(self, r, state):
+        return self.escape_line_breaks(super().convert_value_re(r, state))
+
     def __init__(
         self,
         processing_pipeline: Optional[
@@ -762,8 +773,12 @@ class ESQLBackend(LuceneRegexMixin, TextQueryBackend):
                 ),
                 "riskScoreMapping": [],
                 "setup": "",
+                # Kibana knows low, medium, high and critical, no informational.
                 "severity": (
-                    str(rule.level.name).lower() if rule.level is not None else "low"
+                    "low"
+                    if rule.level is None
+                    or str(rule.level.name).lower() == "informational"
+                    else str(rule.level.name).lower()
                 ),
                 "severityMapping": [],
                 "threat": list(self.finalize_output_threat_model(rule.tags)),

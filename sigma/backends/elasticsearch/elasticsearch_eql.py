@@ -38,8 +38,8 @@ from sigma.types import (
     SigmaNull,
     SigmaFieldReference,
     SpecialChars,
-    SigmaNumber,
     SigmaString,
+    SigmaCasedString,
     SigmaRegularExpressionFlag,
 )
 from sigma.exceptions import SigmaFeatureNotSupportedByBackendError
@@ -87,9 +87,20 @@ class EqlBackend(LuceneRegexMixin, TextQueryBackend):
     # Token inserted between field and value (without separator)
     eq_token: ClassVar[str] = ":"
 
-    # Field names that are not plain (dotted) identifiers are quoted with backticks.
+    # Field names that are not plain (dotted) identifiers are quoted with backticks. Each
+    # segment must start with an ASCII letter, _ or @, contain only ASCII letters, digits, _
+    # and @, and must not be an EQL keyword (e.g. event.sequence).
+    eql_keywords: ClassVar[Tuple[str, ...]] = tuple(
+        "and any by false in join like maxspan not null of or regex sample sequence true "
+        "until where with".split()
+    )
     field_quote: ClassVar[str] = "`"
-    field_quote_pattern: ClassVar[Pattern] = re.compile(r"^(?:[^\W\d]|@)[\w.@]*$")
+    field_quote_pattern: ClassVar[Pattern] = re.compile(
+        r"^(?!(?:{kw})(?:\.|$))[A-Za-z_@][A-Za-z0-9_@]*"
+        r"(?:\.(?!(?:{kw})(?:\.|$))[A-Za-z_@][A-Za-z0-9_@]*)*$".replace(
+            "{kw}", "|".join(eql_keywords)
+        )
+    )
     field_quote_pattern_negation: ClassVar[bool] = True
     # A backtick inside a quoted field name is escaped by doubling it.
     field_escape: ClassVar[str] = "`"
@@ -108,7 +119,14 @@ class EqlBackend(LuceneRegexMixin, TextQueryBackend):
     wildcard_single: ClassVar[str] = "?"
     # Characters quoted in addition to wildcards and string quote
     # add_escaped: ClassVar[str] = '+-=&|!(){}[]<>^"~*?:\\/ '
-    add_escaped: ClassVar[str] = '\n\r\t\\"'
+    add_escaped: ClassVar[str] = '\\"'
+    # Control characters can't appear raw in EQL strings, they are written as escape sequences
+    # (see quote_string and convert_value_re).
+    control_char_escapes: ClassVar[Dict[str, str]] = {
+        "\n": "\\n",
+        "\r": "\\r",
+        "\t": "\\t",
+    }
     bool_values: ClassVar[Dict[bool, str]] = (
         {  # Values to which boolean values are mapped.
             True: "true",
@@ -118,15 +136,17 @@ class EqlBackend(LuceneRegexMixin, TextQueryBackend):
 
     # Regular expressions
     # Regular expression query as format string with placeholders {field} and {regex}
-    # regex is case-sensitive like Sigma re; with the i flag, regex~ ignores case.
-    re_expression: ClassVar[str] = '{field} regex{flag_i} "{regex}"'
+    # regex is case-sensitive like Sigma re. The i flag is part of the translated pattern
+    # (a becomes [aA]): regex~ doesn't ignore the case of character class ranges such as
+    # [a-f] in Elasticsearch 8.x.
+    re_expression: ClassVar[str] = '{field} regex "{regex}"'
     re_flags: ClassVar[Dict[SigmaRegularExpressionFlag, str]] = {
-        SigmaRegularExpressionFlag.IGNORECASE: "~",
+        SigmaRegularExpressionFlag.IGNORECASE: "",
         # m is refused by the translation, s needs no change
         SigmaRegularExpressionFlag.MULTILINE: "",
         SigmaRegularExpressionFlag.DOTALL: "",
     }
-    re_native_ignore_case: ClassVar[bool] = True
+    re_native_ignore_case: ClassVar[bool] = False
     # Character used for escaping in regular expressions
     re_escape_char: ClassVar[str] = "\\"
     # " ends the EQL string; the translated regex writes a literal " as \" (a Lucene operator).
@@ -140,7 +160,11 @@ class EqlBackend(LuceneRegexMixin, TextQueryBackend):
 
     # Case sensitive string matching expression. String is quoted/escaped like a normal string.
     # Placeholders {field} and {value} are replaced with field name and quoted/escaped string.
+    # == compares literally; values with wildcards use the case-sensitive like operator.
     case_sensitive_match_expression: ClassVar[Optional[str]] = "{field} == {value}"
+    case_sensitive_wildcard_match_expression: ClassVar[str] = "{field} like {value}"
+    # Operator for lists of case-sensitive (|cased) values
+    or_in_operator_case_sensitive: ClassVar[str] = " like "
 
     # cidr expressions
     # CIDR expression query as format string with placeholders {field} = {value}
@@ -269,6 +293,19 @@ class EqlBackend(LuceneRegexMixin, TextQueryBackend):
             "HIGH": 73,
             "CRITICAL": 99,
         }
+
+    def escape_control_chars(self, s: str) -> str:
+        """Write line breaks and tabs as \\n, \\r and \\t. EQL rejects raw line breaks in
+        strings and all three after a backslash."""
+        for char, escaped in self.control_char_escapes.items():
+            s = s.replace(char, escaped)
+        return s
+
+    def quote_string(self, s: str) -> str:
+        return super().quote_string(self.escape_control_chars(s))
+
+    def convert_value_re(self, r, state):
+        return self.escape_control_chars(super().convert_value_re(r, state))
 
     @staticmethod
     def _is_field_null_condition(cond: ConditionItem) -> bool:
@@ -410,13 +447,50 @@ class EqlBackend(LuceneRegexMixin, TextQueryBackend):
             + self.bool_values[cond.value.boolean]
         )
 
+    def convert_condition_field_eq_val_str_case_sensitive(
+        self, cond: ConditionFieldEqualsValueExpression, state: ConversionState
+    ) -> Union[str, DeferredQueryExpression]:
+        """|cased values with wildcards are matched with like, == would compare the
+        wildcard characters literally."""
+        if cond.value.contains_special():
+            return self.case_sensitive_wildcard_match_expression.format(
+                field=self.escape_and_quote_field(cond.field),
+                value=self.convert_value_str(cond.value, state),
+            )
+        return super().convert_condition_field_eq_val_str_case_sensitive(cond, state)
+
+    def decide_convert_condition_as_in_expression(
+        self, cond: Union[ConditionOR, ConditionAND], state: ConversionState
+    ) -> bool:
+        """Use the list form only for lists of strings that are not IP addresses.
+
+        'like~' requires string operands on both sides, so Elasticsearch
+        rejects it on numeric and ip fields. Lists that contain a number or an
+        IP address are converted as separate conditions, each with the
+        operator of its scalar form:
+
+            destination.port==80 or destination.port==443
+
+        A list is either case-insensitive (like~) or |cased (like), not mixed.
+        """
+        if not all(
+            isinstance(arg, ConditionFieldEqualsValueExpression)
+            and isinstance(arg.value, SigmaString)
+            and not self.is_ip(arg.value)
+            for arg in cond.args
+        ):
+            return False
+        if len({isinstance(arg.value, SigmaCasedString) for arg in cond.args}) > 1:
+            return False
+        return super().decide_convert_condition_as_in_expression(cond, state)
+
     def convert_condition_as_in_expression(
         self, cond: ConditionOR, state: ConversionState
     ) -> Union[str, DeferredQueryExpression]:
         """Conversion of field in value list conditions.
 
-        Values in the list are all quoted as strings because EQL's 'like~'
-        operator requires string operands (numeric values included).
+        Only reached for lists of strings, see
+        decide_convert_condition_as_in_expression.
         """
         if self.field_in_list_expression is None or self.list_separator is None:
             raise NotImplementedError("Field in list expressions are not supported by the backend")
@@ -431,17 +505,29 @@ class EqlBackend(LuceneRegexMixin, TextQueryBackend):
             field_name
         }:
             raise ValueError("Field in list expression requires all fields to be the same")
-        values = []
-        for arg in cond.args:
-            val = cast(ConditionFieldEqualsValueExpression, arg).value
-            if isinstance(val, SigmaString):
-                values.append(self.convert_value_str(val, state))
-            else:  # SigmaNumber or other scalar: quote as string
-                values.append(self.convert_value_str(SigmaString(str(val)), state))
+        values = [
+            self.convert_value_str(cast(ConditionFieldEqualsValueExpression, arg).value, state)
+            for arg in cond.args
+        ]
 
         return self.field_in_list_expression.format(
             field=self.escape_and_quote_field(field_name),
-            op=(self.or_in_operator if isinstance(cond, ConditionOR) else self.and_in_operator),
+            op=(
+                self.or_in_operator_case_sensitive
+                if isinstance(cond, ConditionOR)
+                and all(
+                    isinstance(
+                        cast(ConditionFieldEqualsValueExpression, arg).value,
+                        SigmaCasedString,
+                    )
+                    for arg in cond.args
+                )
+                else (
+                    self.or_in_operator
+                    if isinstance(cond, ConditionOR)
+                    else self.and_in_operator
+                )
+            ),
             list=self.list_separator.join(values),
         )
 
@@ -714,8 +800,12 @@ class EqlBackend(LuceneRegexMixin, TextQueryBackend):
                     else 21
                 ),
                 "riskScoreMapping": [],
+                # Kibana knows low, medium, high and critical, no informational.
                 "severity": (
-                    str(rule.level.name).lower() if rule.level is not None else "low"
+                    "low"
+                    if rule.level is None
+                    or str(rule.level.name).lower() == "informational"
+                    else str(rule.level.name).lower()
                 ),
                 "severityMapping": [],
                 "threat": list(self.finalize_output_threat_model(rule.tags)),
@@ -734,7 +824,7 @@ class EqlBackend(LuceneRegexMixin, TextQueryBackend):
                 ),
                 "filters": [],
             },
-            "rule_type_id": "siem.queryRule",
+            "rule_type_id": "siem.eqlRule",
             "notify_when": "onActiveAlert",
             "tags": [f"{n.namespace}-{n.name}" for n in rule.tags],
             "actions": [],
