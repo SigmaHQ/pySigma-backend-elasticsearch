@@ -16,8 +16,19 @@ from sigma.conditions import (
     ConditionFieldEqualsValueExpression,
     ConditionValueExpression,
 )
-from sigma.types import SigmaCompareExpression, SigmaNull, SigmaFieldReference, SigmaString
+from sigma.types import (
+    SpecialChars,
+    SigmaCompareExpression,
+    SigmaExists,
+    SigmaNull,
+    SigmaFieldReference,
+    SigmaString,
+)
 from sigma.exceptions import SigmaFeatureNotSupportedByBackendError
+from sigma.pipelines.elasticsearch.transformations import (
+    ELASTIC_ANALYZED_TYPES,
+    get_elastic_field_type,
+)
 import sigma
 
 
@@ -61,6 +72,8 @@ class LuceneBackend(LuceneRegexMixin, TextQueryBackend):
     not_token: ClassVar[str] = "NOT"
     # Token inserted between field and value (without separator)
     eq_token: ClassVar[str] = ":"
+    # Terms that the query_string parser reads as boolean operators
+    operator_words: ClassVar[Tuple[str, ...]] = ("AND", "OR", "NOT")
 
     # String output
     # Fields
@@ -68,8 +81,12 @@ class LuceneBackend(LuceneRegexMixin, TextQueryBackend):
     # Escaping
     # Character to escape particular parts defined in field_escape_pattern.
     field_escape: ClassVar[str] = "\\"
-    # All matches of this pattern are prepended with the string contained in field_escape.
-    field_escape_pattern: ClassVar[Pattern] = re.compile("[\\s*]")
+    # All matches of this pattern are prepended with the string contained in field_escape:
+    # whitespace and every query_string reserved character, so a field name stays one term.
+    # '+' and '-' are only special at the start of a term, so they are escaped only there.
+    field_escape_pattern: ClassVar[Pattern] = re.compile(
+        r'^[+\-]|[\s*=&|!(){}\[\]<>^"~?:\\/]'
+    )
 
     # Values
     # string quoting character (added as escaping character)
@@ -82,8 +99,10 @@ class LuceneBackend(LuceneRegexMixin, TextQueryBackend):
     wildcard_multi: ClassVar[str] = "*"
     # Character used as single-character wildcard
     wildcard_single: ClassVar[str] = "?"
+    # Characters that the query_string parser treats as whitespace between terms
+    query_string_whitespace: ClassVar[str] = " \t\n\r\u3000"
     # Characters quoted in addition to wildcards and string quote
-    add_escaped: ClassVar[str] = '+-=&|!(){}[]<>^"~*?:\\/ '
+    add_escaped: ClassVar[str] = '+-=&|!(){}[]<>^"~*?:\\/' + query_string_whitespace
     bool_values: ClassVar[Dict[bool, str]] = (
         {  # Values to which boolean values are mapped.
             True: "true",
@@ -228,6 +247,21 @@ class LuceneBackend(LuceneRegexMixin, TextQueryBackend):
             cond.value, SigmaNull
         )
 
+    @staticmethod
+    def _is_field_not_exists_condition(cond: ConditionItem) -> bool:
+        return (
+            isinstance(cond, ConditionFieldEqualsValueExpression)
+            and isinstance(cond.value, SigmaExists)
+            and not cond.value.exists
+        )
+
+    @staticmethod
+    def _is_negated_field_condition(cond: ConditionItem) -> bool:
+        """Field conditions that are converted into "NOT _exists_:field"."""
+        return LuceneBackend._is_field_null_condition(
+            cond
+        ) or LuceneBackend._is_field_not_exists_condition(cond)
+
     def convert_condition_field_eq_field(
         self, cond: SigmaFieldReference, state: ConversionState
     ) -> Any:
@@ -238,24 +272,34 @@ class LuceneBackend(LuceneRegexMixin, TextQueryBackend):
     def convert_condition_not(
         self, cond: ConditionNOT, state: ConversionState
     ) -> Union[str, DeferredQueryExpression]:
-        """When checking if a field is not null, convert "NOT NOT _exists_:field" to "_exists_:field"."""
-        if LuceneBackend._is_field_null_condition(cond.args[0]):
-            return f"_exists_:{cond.args[0].field}"
+        """
+        When negating a null or not-exists check on a field, convert
+        "NOT NOT _exists_:field" to "_exists_:field".
+        """
+        if LuceneBackend._is_negated_field_condition(cond.args[0]):
+            return self.field_exists_expression.format(
+                field=self.escape_and_quote_field(cond.args[0].field)
+            )
 
         return super().convert_condition_not(cond, state)
 
     def convert_condition_field_eq_val_cidr(
         self, cond: ConditionFieldEqualsValueExpression, state: ConversionState
     ) -> Union[str, DeferredQueryExpression]:
-        if ":" in cond.value.cidr:
-            return (
-                super()
-                .convert_condition_field_eq_val_cidr(cond, state)
-                .replace(":", r"\:")
-                .replace(r"\:", ":", 1)
+        if getattr(cond.value.network.network_address, "scope_id", None) is not None:
+            # An IPv6 zone ID ("fe80::1%eth0") is free text that would end up in the query.
+            raise SigmaFeatureNotSupportedByBackendError(
+                "CIDR values with an IPv6 zone ID are not supported by the Lucene backend.",
+                source=cond.source,
             )
-        else:
-            return super().convert_condition_field_eq_val_cidr(cond, state)
+        # pySigma fills cidr_expression with the raw field name, so the field is escaped here
+        # like in every other expression. The colons of an IPv6 network are escaped.
+        network = cond.value.network
+        return self.cidr_expression.format(
+            field=self.escape_and_quote_field(cond.field),
+            network=str(network.network_address).replace(":", r"\:"),
+            prefixlen=network.prefixlen,
+        )
 
     def convert_condition_field_eq_expansion(
         self, cond: ConditionFieldEqualsValueExpression, state: ConversionState
@@ -277,14 +321,14 @@ class LuceneBackend(LuceneRegexMixin, TextQueryBackend):
             return self.convert_condition_or(or_cond, state)
 
     def compare_precedence(self, outer: ConditionItem, inner: ConditionItem) -> bool:
-        """Override precedence check for null field conditions."""
-        if isinstance(inner, ConditionNOT) and LuceneBackend._is_field_null_condition(
+        """Override precedence check for null and not-exists field conditions."""
+        if isinstance(inner, ConditionNOT) and self._is_negated_field_condition(
             inner.args[0]
         ):
             # inner will turn into "_exists_:field", no parentheses needed
             return True
 
-        if LuceneBackend._is_field_null_condition(inner):
+        if self._is_negated_field_condition(inner):
             # inner will turn into "NOT _exists_:field", force parentheses
             return False
 
@@ -293,16 +337,61 @@ class LuceneBackend(LuceneRegexMixin, TextQueryBackend):
     def convert_value_str(self, s: SigmaString, state: ConversionState) -> str:
         # Phrase-quote multi-word plain values so the query_string parser treats
         # them as phrase queries rather than splitting on whitespace.
-        if not s.contains_special() and " " in str(s):
+        # Plain values with a leading < or > are phrase-quoted too: the query_string parser
+        # turns field:\<5 into a range query even when the bracket is escaped.
+        if not s.contains_special() and (
+            " " in str(s) or str(s).startswith(("<", ">"))
+        ):
             converted = s.convert(
                 self.escape_char,
                 self.wildcard_multi,
                 self.wildcard_single,
-                self.str_quote + self.add_escaped.replace(" ", ""),
+                self.str_quote
+                + "".join(
+                    c for c in self.add_escaped if c not in self.query_string_whitespace
+                ),
                 self.filter_chars,
             )
             return self.str_quote + converted + self.str_quote
-        return super().convert_value_str(s, state)
+        return self.escape_operator_word(super().convert_value_str(s, state))
+
+    def escape_operator_word(self, term: str) -> str:
+        """
+        A term that is exactly AND, OR or NOT is parsed as boolean operator by query_string. The
+        first character is escaped so it stays a term.
+        """
+        if term in self.operator_words:
+            return self.escape_char + term
+        return term
+
+    def escape_and_quote_field(self, field_name: str) -> str:
+        return self.escape_operator_word(super().escape_and_quote_field(field_name))
+
+    def _convert_number(self, value: Any) -> str:
+        """
+        A leading "-" is the query_string NOT operator: f:-5 is a parse error, f:(-5 OR 3) and the
+        keyword -5 negate the term. Negative numbers get an escaped minus sign.
+        """
+        converted = str(value)
+        if converted.startswith("-"):
+            return self.escape_char + converted
+        return converted
+
+    def convert_condition_field_eq_val_num(
+        self, cond: ConditionFieldEqualsValueExpression, state: ConversionState
+    ) -> Union[str, DeferredQueryExpression]:
+        return (
+            self.escape_and_quote_field(cond.field)
+            + self.eq_token
+            + self._convert_number(cond.value)
+        )
+
+    def convert_condition_val_num(
+        self, cond: ConditionValueExpression, state: ConversionState
+    ) -> Union[str, DeferredQueryExpression]:
+        return self.unbound_value_num_expression.format(
+            value=self._convert_number(cond.value)
+        )
 
     def convert_condition_val_str(
         self, cond: ConditionValueExpression, state: ConversionState
@@ -314,6 +403,124 @@ class LuceneBackend(LuceneRegexMixin, TextQueryBackend):
         return self.unbound_value_str_expression.format(
             value=converted,
             regex=self.convert_value_re(cond.value.to_regex(self.add_escaped_re), state),
+        )
+
+    # ------------------------------------------------------------------
+    # Analyzed (text) fields, declared with the set_elastic_type transformation
+    # ------------------------------------------------------------------
+
+    # A literal part of a value with wildcards that an analyzer keeps as one term, so that it can
+    # be used in a wildcard query (e.g. "cmd.exe" in "*cmd.exe*").
+    analyzed_term_pattern: ClassVar[Pattern] = re.compile(r"[\w.]*\w[\w.]*")
+
+    def _is_analyzed_field(self, field: Optional[str], state: ConversionState) -> bool:
+        return get_elastic_field_type(field, state) in ELASTIC_ANALYZED_TYPES
+
+    def convert_value_str_analyzed(self, s: SigmaString, state: ConversionState) -> str:
+        """
+        Convert a string value for a field of an analyzed type (text, match_only_text).
+
+        The value of such a field is split into terms at index time, so a value matches the
+        terms in the order of the value with a phrase query. Literal parts of a value with
+        wildcards that are a single term are matched with wildcard queries, all other literal
+        parts with phrase queries; all parts must match. This approximates the Sigma semantics,
+        e.g. a phrase also matches if the field contains further terms before or after it.
+        """
+        if not all(isinstance(part, (str, SpecialChars)) for part in s.s):
+            return super().convert_value_str(s, state)
+
+        if not s.contains_special():
+            return self._phrase("".join(s.s))
+
+        # Split the value at multi-character wildcards, which can span several terms.
+        segments: List[List[Union[str, SpecialChars]]] = [[]]
+        for part in s.s:
+            if part == SpecialChars.WILDCARD_MULTI:
+                segments.append([])
+            else:
+                segments[-1].append(part)
+
+        queries: List[str] = []
+        last = len(segments) - 1
+        for i, segment in enumerate(segments):
+            literals = [part for part in segment if isinstance(part, str)]
+            if not literals:  # empty or only single-character wildcards
+                continue
+            if all(self.analyzed_term_pattern.fullmatch(part) for part in literals):
+                # a single term: wildcard query with the wildcards around and inside it
+                queries.append(
+                    (self.wildcard_multi if i > 0 else "")
+                    + "".join(
+                        part if isinstance(part, str) else self.wildcard_single
+                        for part in segment
+                    )
+                    + (self.wildcard_multi if i < last else "")
+                )
+            else:
+                # several terms: phrase query, parts without any term would match nothing
+                queries.extend(self._phrase(part) for part in literals if re.search(r"\w", part))
+
+        if not queries:  # only wildcards and separators: any value
+            return self.wildcard_multi
+        if len(queries) == 1:
+            return queries[0]
+        return self.group_expression.format(
+            expr=(self.token_separator + self.and_token + self.token_separator).join(queries)
+        )
+
+    def _phrase(self, value: str) -> str:
+        """Phrase query: only the quote and the escape character are special inside quotes."""
+        escaped = value.replace(self.escape_char, self.escape_char * 2).replace(
+            self.str_quote, self.escape_char + self.str_quote
+        )
+        return self.str_quote + escaped + self.str_quote
+
+    def convert_condition_field_eq_val_str(
+        self, cond: ConditionFieldEqualsValueExpression, state: ConversionState
+    ) -> Union[str, DeferredQueryExpression]:
+        if self._is_analyzed_field(cond.field, state):
+            return self.eq_expression.format(
+                field=self.escape_and_quote_field(cond.field),
+                value=self.convert_value_str_analyzed(cond.value, state),
+                backend=self,
+            )
+        return super().convert_condition_field_eq_val_str(cond, state)
+
+    def convert_condition_as_in_expression(
+        self, cond: Union[ConditionOR, ConditionAND], state: ConversionState
+    ) -> Union[str, DeferredQueryExpression]:
+        field = cond.args[0].field
+        if self._is_analyzed_field(field, state):
+            return self.field_in_list_expression.format(
+                field=self.escape_and_quote_field(field),
+                op=self.or_in_operator,
+                list=self.list_separator.join(
+                    (
+                        self.convert_value_str_analyzed(arg.value, state)
+                        if isinstance(arg.value, SigmaString)
+                        else self._convert_number(arg.value)
+                    )
+                    for arg in cond.args
+                ),
+            )
+        # Same as TextQueryBackend, but numbers in the list are converted with _convert_number.
+        if {arg.field for arg in cond.args} != {field}:
+            raise ValueError("Field in list expression requires all fields to be the same")
+        return self.field_in_list_expression.format(
+            field=self.escape_and_quote_field(field),
+            op=(
+                self.or_in_operator
+                if isinstance(cond, ConditionOR)
+                else self.and_in_operator
+            ),
+            list=self.list_separator.join(
+                (
+                    self.convert_value_str(arg.value, state)
+                    if isinstance(arg.value, SigmaString)
+                    else self._convert_number(arg.value)
+                )
+                for arg in cond.args
+            ),
         )
 
     # ------------------------------------------------------------------
@@ -406,10 +613,24 @@ class LuceneBackend(LuceneRegexMixin, TextQueryBackend):
                 }
             }
 
-        If no group fields are provided the leaf aggs are returned as-is.
+        Without group fields, the leaf aggs are wrapped in a ``filters``
+        aggregation with a single bucket for all matched events, because a
+        ``bucket_selector`` must sit inside a multi-bucket aggregation::
+
+            {
+                "all_events": {
+                    "filters": {"filters": {"all": {"match_all": {}}}},
+                    "aggs": { ...leaf_aggs... }
+                }
+            }
         """
         if not group_fields:
-            return leaf_aggs
+            return {
+                "all_events": {
+                    "filters": {"filters": {"all": {"match_all": {}}}},
+                    "aggs": leaf_aggs,
+                }
+            }
 
         # Build inside-out: start with the innermost field
         current_aggs = leaf_aggs
@@ -671,9 +892,21 @@ class LuceneBackend(LuceneRegexMixin, TextQueryBackend):
     def finalize_output_dsl_lucene(self, queries: List[Dict]) -> List[Dict]:
         return list(queries)
 
+    def _reject_correlation_rule(self, rule, output_format: str) -> None:
+        """
+        Correlation rules are converted into a query DSL body with aggregations. The rule and
+        saved search formats embed a Lucene query string, so they can't carry it.
+        """
+        if isinstance(rule, SigmaCorrelationRule):
+            raise SigmaFeatureNotSupportedByBackendError(
+                f"Correlation rules are not supported by the output format '{output_format}'. "
+                "Use the output format 'dsl_lucene' instead."
+            )
+
     def finalize_query_kibana_ndjson(
         self, rule: SigmaRule, query: str, index: int, state: ConversionState
     ) -> Dict:
+        self._reject_correlation_rule(rule, "kibana_ndjson")
         # TODO: implement the per-query output for the output format kibana here. Usually, the
         # generated query is embedded into a template, e.g. a JSON format with additional
         # information from the Sigma rule.
@@ -740,6 +973,7 @@ class LuceneBackend(LuceneRegexMixin, TextQueryBackend):
         If you want to have a nice importable NDJSON File for the Security Rule importer
         use pySigma Format 'siem_rule_ndjson' instead.
         """
+        self._reject_correlation_rule(rule, "siem_rule")
 
         siem_rule = {
             "name": f"SIGMA - {rule.title}",
@@ -817,6 +1051,7 @@ class LuceneBackend(LuceneRegexMixin, TextQueryBackend):
 
         https://www.elastic.co/guide/en/security/8.6/rules-ui-management.html#import-export-rules-ui
         """
+        self._reject_correlation_rule(rule, "siem_rule_ndjson")
 
         siem_rule = {
             "id": str(rule.id),
@@ -845,8 +1080,12 @@ class LuceneBackend(LuceneRegexMixin, TextQueryBackend):
                 else 21
             ),
             "risk_score_mapping": [],
+            # Elastic Security severities are low, medium, high and critical.
             "severity": (
-                str(rule.level.name).lower() if rule.level is not None else "low"
+                "low"
+                if rule.level is None
+                or str(rule.level.name).lower() == "informational"
+                else str(rule.level.name).lower()
             ),
             "severity_mapping": [],
             "threat": list(self.finalize_output_threat_model(rule.tags)),
