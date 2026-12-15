@@ -432,7 +432,7 @@ class ESQLBackend(LuceneRegexMixin, TextQueryBackend):
                         pattern += "\\"
                     pattern += char
             else:
-                raise NotImplementedError(
+                raise SigmaFeatureNotSupportedByBackendError(
                     "Placeholders in LIKE values are not supported by the ES|QL backend."
                 )
         literal = pattern.replace("\\", "\\\\").replace('"', '\\"')

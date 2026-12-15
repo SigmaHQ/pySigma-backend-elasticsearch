@@ -2,6 +2,7 @@ import pytest
 from sigma.collection import SigmaCollection
 from sigma.backends.elasticsearch.elasticsearch_esql import ESQLBackend
 from sigma.processing.pipeline import ProcessingPipeline
+from sigma.exceptions import SigmaFeatureNotSupportedByBackendError
 
 
 @pytest.fixture
@@ -1108,3 +1109,30 @@ def test_elasticsearch_esql_siemrule_severity(
     result = esql_backend.convert(rule, output_format=output_format)[0]
     params = result["params"] if output_format == "siem_rule" else result
     assert params["severity"] == severity
+
+
+placeholder_rule = """
+title: Test
+status: test
+logsource:
+    category: test_category
+    product: test_product
+detection:
+    sel:
+        fieldA|expand|contains: '%foo%'
+    condition: sel
+"""
+
+
+def test_elasticsearch_esql_placeholder_in_like_unsupported(esql_backend: ESQLBackend):
+    with pytest.raises(
+        SigmaFeatureNotSupportedByBackendError, match="Placeholders in LIKE values"
+    ):
+        esql_backend.convert(SigmaCollection.from_yaml(placeholder_rule))
+
+
+def test_elasticsearch_esql_placeholder_in_like_collect_errors():
+    backend = ESQLBackend(collect_errors=True)
+    assert backend.convert(SigmaCollection.from_yaml(placeholder_rule)) == []
+    assert len(backend.errors) == 1
+    assert isinstance(backend.errors[0][1], SigmaFeatureNotSupportedByBackendError)
