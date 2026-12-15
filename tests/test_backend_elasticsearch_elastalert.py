@@ -556,7 +556,7 @@ correlation:
     timespan: 15m
 """
     )
-    with pytest.raises(NotImplementedError):
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError):
         elastalert_backend.convert(correlation_rule)
 
 
@@ -587,7 +587,7 @@ correlation:
     timespan: 15m
 """
     )
-    with pytest.raises(NotImplementedError):
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError):
         elastalert_backend.convert(correlation_rule)
 
 

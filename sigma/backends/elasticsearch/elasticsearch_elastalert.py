@@ -97,7 +97,7 @@ class ElastalertBackend(LuceneBackend):
         self, rule: SigmaCorrelationRule, correlation_type: str, method: str
     ) -> List[Dict[str, Any]]:
         if f"convert_correlation_{correlation_type}_rule" not in type(self).__dict__:
-            raise NotImplementedError(
+            raise SigmaFeatureNotSupportedByBackendError(
                 f"Correlation rule type '{correlation_type}' is not supported by backend."
             )
 
@@ -202,7 +202,7 @@ class ElastalertBackend(LuceneBackend):
         output_format: Optional[str] = None,
         method: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
-        raise NotImplementedError(
+        raise SigmaFeatureNotSupportedByBackendError(
             "Correlation rule type 'temporal' is not supported by backend."
         )
 
@@ -212,7 +212,7 @@ class ElastalertBackend(LuceneBackend):
         output_format: Optional[str] = None,
         method: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
-        raise NotImplementedError(
+        raise SigmaFeatureNotSupportedByBackendError(
             "Correlation rule type 'temporal_ordered' is not supported by backend."
         )
 
