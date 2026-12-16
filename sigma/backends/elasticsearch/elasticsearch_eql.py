@@ -40,6 +40,7 @@ from sigma.types import (
     SpecialChars,
     SigmaString,
     SigmaCasedString,
+    SigmaRegularExpression,
     SigmaRegularExpressionFlag,
 )
 from sigma.exceptions import SigmaFeatureNotSupportedByBackendError
@@ -140,6 +141,10 @@ class EqlBackend(LuceneRegexMixin, TextQueryBackend):
     # (a becomes [aA]): regex~ doesn't ignore the case of character class ranges such as
     # [a-f] in Elasticsearch 8.x.
     re_expression: ClassVar[str] = '{field} regex "{regex}"'
+    # Used for case-insensitive string matching when a literal * or ? prevents using :, like~
+    # or like. The generated pattern only contains escaped literals and .*/. wildcards (no
+    # character classes), so regex~ is safe even where [a-f] ranges would be affected.
+    case_insensitive_re_expression: ClassVar[str] = '{field} regex~ "{regex}"'
     re_flags: ClassVar[Dict[SigmaRegularExpressionFlag, str]] = {
         SigmaRegularExpressionFlag.IGNORECASE: "",
         # m is refused by the translation, s needs no change
@@ -396,10 +401,45 @@ class EqlBackend(LuceneRegexMixin, TextQueryBackend):
             "ES EQL backend can't handle field references."
         )
 
+    @staticmethod
+    def _contains_literal_wildcard(value: SigmaString) -> bool:
+        """True if the value contains a literal * or ?, which EQL strings cannot escape."""
+        return any(
+            isinstance(part, str) and ("*" in part or "?" in part) for part in value.s
+        )
+
+    def convert_condition_field_eq_val_str_literal_wildcard(
+        self,
+        cond: ConditionFieldEqualsValueExpression,
+        state: ConversionState,
+        case_sensitive: bool,
+    ) -> str:
+        """Match a string containing literal * or ? with a regex instead of :, like~ or like.
+
+        EQL strings have no escape for * and ?, so the string operators would either drop the
+        backslash or make the lexer reject the query. The SigmaString regex keeps unescaped
+        wildcards as .*/., and the anchors retain whole-value equality semantics through the
+        Lucene regex translation.
+        """
+        regex = SigmaRegularExpression("^" + str(cond.value.to_regex().regexp) + "$")
+        expr = (
+            self.re_expression
+            if case_sensitive
+            else self.case_insensitive_re_expression
+        )
+        return expr.format(
+            field=self.escape_and_quote_field(cond.field),
+            regex=self.convert_value_re(regex, state),
+        )
+
     def convert_condition_field_eq_val_str(
         self, cond: ConditionFieldEqualsValueExpression, state: ConversionState
     ) -> Union[str, DeferredQueryExpression]:  # pragma: no cover
         """Conversion of field = string value expressions"""
+        if self._contains_literal_wildcard(cond.value):
+            return self.convert_condition_field_eq_val_str_literal_wildcard(
+                cond, state, case_sensitive=False
+            )
         if (  # Use '==' as operator for empty string or ip addresses
             cond.value.convert() == "" or self.is_ip(cond.value)
         ):
@@ -452,6 +492,10 @@ class EqlBackend(LuceneRegexMixin, TextQueryBackend):
     ) -> Union[str, DeferredQueryExpression]:
         """|cased values with wildcards are matched with like, == would compare the
         wildcard characters literally."""
+        if self._contains_literal_wildcard(cond.value):
+            return self.convert_condition_field_eq_val_str_literal_wildcard(
+                cond, state, case_sensitive=True
+            )
         if cond.value.contains_special():
             return self.case_sensitive_wildcard_match_expression.format(
                 field=self.escape_and_quote_field(cond.field),
@@ -481,6 +525,8 @@ class EqlBackend(LuceneRegexMixin, TextQueryBackend):
         ):
             return False
         if len({isinstance(arg.value, SigmaCasedString) for arg in cond.args}) > 1:
+            return False
+        if any(self._contains_literal_wildcard(arg.value) for arg in cond.args):
             return False
         return super().decide_convert_condition_as_in_expression(cond, state)
 
