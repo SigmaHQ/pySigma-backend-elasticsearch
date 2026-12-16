@@ -111,3 +111,32 @@ def test_ecs_zeek_dns_answer_excluded(pipeline, field):
     assert LuceneBackend(pipeline()).convert(rule) == [
         f"event.dataset:zeek.dns AND (dns.question.name:example.invalid AND (NOT {field}:127.0.0.1))"
     ]
+
+
+@pytest.mark.parametrize("pipeline", [ecs_zeek_beats, ecs_zeek_corelight])
+@pytest.mark.parametrize(
+    "service, sigma_field, field",
+    [
+        ("ftp", "ftp_command", "zeek.ftp.command"),
+        ("irc", "irc_command", "zeek.irc.command"),
+        ("kerberos", "kerberos_from", "zeek.kerberos.valid.from"),
+        ("smtp", "smtp_from", "zeek.smtp.from"),
+    ],
+)
+def test_ecs_zeek_service_prefixed_fields(pipeline, service, sigma_field, field):
+    rule = SigmaCollection.from_yaml(
+        f"""
+        title: Test
+        status: test
+        logsource:
+            product: zeek
+            service: {service}
+        detection:
+            sel:
+                {sigma_field}: example
+            condition: sel
+        """
+    )
+    assert LuceneBackend(pipeline()).convert(rule) == [
+        f"event.dataset:zeek.{service} AND {field}:example"
+    ]
