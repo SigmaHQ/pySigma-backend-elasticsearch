@@ -44,6 +44,10 @@ jobs:
       - uses: ankane/setup-elasticsearch@v1
       - name: Run tests
         run: poetry run pytest
+      - name: Install security tools
+        run: pipx install pip-audit
+      - name: Run pip-audit
+        run: poetry run pip-audit
       - name: Build packages
         run: poetry build
       - uses: actions/upload-artifact@v4
