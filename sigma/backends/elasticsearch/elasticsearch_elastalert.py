@@ -216,7 +216,15 @@ class ElastalertBackend(LuceneBackend):
             "Correlation rule type 'temporal_ordered' is not supported by backend."
         )
 
-    def preprocess_indices(self, indices: List[str]) -> str:
+    def preprocess_indices(self, indices: List[Union[str, List[str]]]) -> str:
+        # Correlation rules collect the index state of each referred rule, which can be a list
+        indices = [
+            index
+            for entry in indices or []
+            if entry
+            for index in (entry if isinstance(entry, list) else [entry])
+        ]
+
         if not indices:
             return self.state_defaults["index"]
 
