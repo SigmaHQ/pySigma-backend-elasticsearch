@@ -217,29 +217,28 @@ class ElastalertBackend(LuceneBackend):
         )
 
     def preprocess_indices(self, indices: List[Union[str, List[str]]]) -> str:
-        # Correlation rules collect the index state of each referred rule, which can be a list
-        indices = [
-            index
-            for entry in indices or []
-            if entry
-            for index in (entry if isinstance(entry, list) else [entry])
-        ]
+        # Each entry is the index state of one rule, which can be a list
+        ordered: List[str] = []
+        unordered = set()
+        for entry in indices or []:
+            entry = [
+                index
+                for index in (entry if isinstance(entry, list) else [entry])
+                if index
+            ]
+            joined = ",".join(entry)
+            if any(index.strip().startswith("-") for index in joined.split(",")):
+                # An exclusion applies only to the targets before it, so the order must stay
+                if joined not in ordered:
+                    ordered.append(joined)
+            else:
+                unordered.update(entry)
 
-        if not indices:
-            return self.state_defaults["index"]
-
-        if self.wildcard_multi in indices:
+        if self.wildcard_multi in unordered:
             return self.wildcard_multi
 
-        if len(indices) == 1:
-            return indices[0]
-
-        indices = list(set(indices))  # Deduplicate
-
-        # Sort the indices to ensure a consistent order as sets are arbitrary ordered
-        indices.sort()
-
-        return ",".join(indices)
+        # The entries without exclusions are last, so that no exclusion of another rule removes them
+        return ",".join(ordered + sorted(unordered)) or self.state_defaults["index"]
     
     def finish_query(self, rule, query, state):
         return query
@@ -264,7 +263,9 @@ class ElastalertBackend(LuceneBackend):
         )
         # If the non-default index is not a string, preprocess it
         if not isinstance(index_state, str):
-            index_state = self.preprocess_indices(index_state)
+            index_state = self.preprocess_indices(
+                [index_state] if isinstance(rule, SigmaRule) else index_state
+            )
 
         if not isinstance(rule, SigmaCorrelationRule):
             query = {
