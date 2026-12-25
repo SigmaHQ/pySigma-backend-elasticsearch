@@ -580,12 +580,12 @@ def test_elasticsearch_ndjson_lucene(lucene_backend: LuceneBackend):
             "sort": ["@timestamp", "desc"],
             "version": 1,
             "kibanaSavedObjectMeta": {
-                "searchSourceJSON": '{"index": "", "filter": [], "highlight": {"pre_tags": ["@kibana-highlighted-field@"], "post_tags": ["@/kibana-highlighted-field@"], "fields": {"*": {}}, "require_field_match": false, "fragment_size": 2147483647}, "query": {"query_string": {"query": "fieldA:valueA AND fieldB:valueB", "analyze_wildcard": true}}}'
+                "searchSourceJSON": '{"index": "beats-*", "filter": [], "highlight": {"pre_tags": ["@kibana-highlighted-field@"], "post_tags": ["@/kibana-highlighted-field@"], "fields": {"*": {}}, "require_field_match": false, "fragment_size": 2147483647}, "query": {"query_string": {"query": "fieldA:valueA AND fieldB:valueB", "analyze_wildcard": true}}}'
             },
         },
         "references": [
             {
-                "id": "",
+                "id": "beats-*",
                 "name": "kibanaSavedObjectMeta.searchSourceJSON.index",
                 "type": "index-pattern",
             }
@@ -593,7 +593,11 @@ def test_elasticsearch_ndjson_lucene(lucene_backend: LuceneBackend):
     }
 
 
-def test_elasticsearch_specify_index_ndjson_lucene():
+@pytest.mark.parametrize(
+    "args, expected",
+    [("winlogbeat-*", "winlogbeat-*"), (None, "beats-*"), (["winlogbeat-*", "beats-*", "filebeat-*"], "winlogbeat-*,beats-*,filebeat-*")],
+)
+def test_elasticsearch_specify_index_ndjson_lucene(args, expected):
     rule = SigmaCollection.from_yaml(
             """
                 title: Test
@@ -608,7 +612,7 @@ def test_elasticsearch_specify_index_ndjson_lucene():
                     condition: sel
             """
         )
-    result = LuceneBackend(index_names="winlogbeat-*").convert(rule, output_format="kibana_ndjson")
+    result = LuceneBackend(index_names=args).convert(rule, output_format="kibana_ndjson")
     assert result[0] == {
         "id": "None",
         "type": "search",
@@ -621,7 +625,7 @@ def test_elasticsearch_specify_index_ndjson_lucene():
             "version": 1,
             "kibanaSavedObjectMeta": {
                 "searchSourceJSON": '{'
-                    '"index": "winlogbeat-*", '
+                    f'"index": "{expected}", '
                     '"filter": [], '
                     '"highlight": {'
                         '"pre_tags": ["@kibana-highlighted-field@"], '
@@ -641,7 +645,7 @@ def test_elasticsearch_specify_index_ndjson_lucene():
         },
         "references": [
             {
-                "id": "winlogbeat-*",
+                "id": expected,
                 "name": "kibanaSavedObjectMeta.searchSourceJSON.index",
                 "type": "index-pattern",
             }
