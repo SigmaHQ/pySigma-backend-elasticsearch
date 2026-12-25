@@ -11,6 +11,7 @@ from sigma.conditions import (
     ConditionFieldEqualsValueExpression,
 )
 from sigma.types import SigmaCompareExpression, SigmaString, SpecialChars
+from sigma.exceptions import SigmaFeatureNotSupportedByBackendError
 import sigma
 import re
 import json
@@ -71,6 +72,11 @@ class ESQLBackend(LuceneRegexMixin, TextQueryBackend):
     field_quote_pattern_negation: ClassVar[bool] = (
         True  # Negate field_quote_pattern result. Field name is quoted if pattern doesn't matches if set to True (default).
     )
+    ### Escaping
+    field_escape: ClassVar[str] = (
+        "`"  # A backtick inside a quoted field name is escaped by doubling it.
+    )
+    field_escape_quote: ClassVar[bool] = True
 
     ## Values
     str_quote: ClassVar[str] = (
@@ -259,6 +265,22 @@ class ESQLBackend(LuceneRegexMixin, TextQueryBackend):
                 value=self.convert_value_like(value),
             )
         return super().convert_condition_field_eq_val_str(cond, state)
+
+    def convert_condition_field_eq_val_cidr(
+        self, cond: ConditionFieldEqualsValueExpression, state: ConversionState
+    ) -> Union[str, DeferredQueryExpression]:
+        if getattr(cond.value.network.network_address, "scope_id", None) is not None:
+            # An IPv6 zone ID ("fe80::1%eth0") is free text that would end up in the query.
+            raise SigmaFeatureNotSupportedByBackendError(
+                "CIDR values with an IPv6 zone ID are not supported by the ES|QL backend.",
+                source=cond.source,
+            )
+        # pySigma fills cidr_expression with the raw field name, so the field is quoted here
+        # like in every other expression.
+        return self.cidr_expression.format(
+            field=self.escape_and_quote_field(cond.field),
+            value=str(cond.value.network),
+        )
 
     @staticmethod
     def _is_like_match(value: SigmaString) -> bool:

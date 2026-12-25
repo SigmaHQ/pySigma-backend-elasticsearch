@@ -81,17 +81,13 @@ class EqlBackend(LuceneRegexMixin, TextQueryBackend):
     # Token inserted between field and value (without separator)
     eq_token: ClassVar[str] = ":"
 
+    # Field names that are not plain (dotted) identifiers are quoted with backticks.
     field_quote: ClassVar[str] = "`"
-    field_quote_pattern: ClassVar[Pattern] = re.compile(r"^\d.*|.*[\s-].*")
-    field_quote_pattern_negation: ClassVar[bool] = False
-    # String output
-    # Fields
-    # No quoting of field names
-    # Escaping
-    # Character to escape particular parts defined in field_escape_pattern.
-    # field_escape: ClassVar[str] = ""
-    # All matches of this pattern are prepended with the string contained in field_escape.
-    # field_escape_pattern: ClassVar[Pattern] = re.compile("[\\s*]")
+    field_quote_pattern: ClassVar[Pattern] = re.compile(r"^(?:[^\W\d]|@)[\w.@]*$")
+    field_quote_pattern_negation: ClassVar[bool] = True
+    # A backtick inside a quoted field name is escaped by doubling it.
+    field_escape: ClassVar[str] = "`"
+    field_escape_quote: ClassVar[bool] = True
 
     # Values
     # string quoting character (added as escaping character)
@@ -407,10 +403,27 @@ class EqlBackend(LuceneRegexMixin, TextQueryBackend):
     ) -> Union[str, DeferredQueryExpression]:
         """When checking if a field is not null, convert "NOT NOT _exists_:field" to "_exists_:field"."""
         if EqlBackend._is_field_null_condition(cond.args[0]):
-            # return f"_exists_:{cond.args[0].field}"
-            return f"?{cond.args[0].field} != null"
+            return f"?{self.escape_and_quote_field(cond.args[0].field)} != null"
 
         return super().convert_condition_not(cond, state)
+
+    def convert_condition_field_eq_val_cidr(
+        self, cond: ConditionFieldEqualsValueExpression, state: ConversionState
+    ) -> Union[str, DeferredQueryExpression]:
+        if getattr(cond.value.network.network_address, "scope_id", None) is not None:
+            # An IPv6 zone ID ("fe80::1%eth0") is free text that would end up in the query.
+            raise SigmaFeatureNotSupportedByBackendError(
+                "CIDR values with an IPv6 zone ID are not supported by the EQL backend.",
+                source=cond.source,
+            )
+        # pySigma fills cidr_expression with the raw field name, so the field is quoted here
+        # like in every other expression.
+        network = cond.value.network
+        return self.cidr_expression.format(
+            field=self.escape_and_quote_field(cond.field),
+            network=network.network_address,
+            prefixlen=network.prefixlen,
+        )
 
     def compare_precedence(self, outer: ConditionItem, inner: ConditionItem) -> bool:
         """Override precedence check for null field conditions."""
