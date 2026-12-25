@@ -42,6 +42,9 @@ def ecs_kubernetes() -> ProcessingPipeline:
                         ],
                         "objectRef.namespace": ["kubernetes.audit.objectRef.namespace"],
                         "username": ["kubernetes.audit.user.username"],
+                        "userAgent": ["user_agent.original"],
+                        "requestURI": ["kubernetes.audit.requestURI"],
+                        "responseStatus.code": ["kubernetes.audit.responseStatus.code"],
                         "capabilities": [
                             "kubernetes.audit.requestObject.spec.containers.securityContext.capabilities.add"
                         ],
