@@ -194,23 +194,26 @@ class LuceneBackend(LuceneRegexMixin, TextQueryBackend):
         SigmaCorrelationConditionOperator.NEQ: "!=",
     }
 
+    default_indexes: ClassVar[List[str]] = [
+        "apm-*-transaction*",
+        "auditbeat-*",
+        "endgame-*",
+        "filebeat-*",
+        "logs-*",
+        "packetbeat-*",
+        "traces-apm*",
+        "winlogbeat-*",
+        "-*elastic-cloud-logs-*",
+    ]
+
+
     def __init__(
         self,
         processing_pipeline: Optional[
             "sigma.processing.pipeline.ProcessingPipeline"
         ] = None,
         collect_errors: bool = False,
-        index_names: List = [
-            "apm-*-transaction*",
-            "auditbeat-*",
-            "endgame-*",
-            "filebeat-*",
-            "logs-*",
-            "packetbeat-*",
-            "traces-apm*",
-            "winlogbeat-*",
-            "-*elastic-cloud-logs-*",
-        ],
+        index_names: str | List[str] | None = None,
         schedule_interval: int = 5,
         schedule_interval_unit: str = "m",
         loopback_time: int = 1,
@@ -218,17 +221,8 @@ class LuceneBackend(LuceneRegexMixin, TextQueryBackend):
         **kwargs,
     ):
         super().__init__(processing_pipeline, collect_errors, **kwargs)
-        self.index_names = index_names or [
-            "apm-*-transaction*",
-            "auditbeat-*",
-            "endgame-*",
-            "filebeat-*",
-            "logs-*",
-            "packetbeat-*",
-            "traces-apm*",
-            "winlogbeat-*",
-            "-*elastic-cloud-logs-*",
-        ]
+        self.specified_index = index_names
+        self.index_names = index_names or self.default_indexes
         self.schedule_interval = schedule_interval or 5
         self.schedule_interval_unit = schedule_interval_unit or "m"
         self.loopback_time = loopback_time
@@ -911,7 +905,13 @@ class LuceneBackend(LuceneRegexMixin, TextQueryBackend):
         # generated query is embedded into a template, e.g. a JSON format with additional
         # information from the Sigma rule.
         columns = []
-        index = "beats-*"
+        if self.specified_index:
+            if isinstance(self.specified_index, list):
+                index = ",".join(self.specified_index)
+            else:
+                index = self.specified_index
+        else:
+            index = "beats-*"
         ndjson = {
             "id": str(rule.id),
             "type": "search",
