@@ -193,6 +193,147 @@ def test_eql_contains_expression_trailing_backslash_multiple_values(eql_backend:
     ]
 
 
+def test_eql_contains_literal_wildcards(eql_backend: EqlBackend):
+    """Literal * and ? are matched with a case-insensitive regex (issue #260)."""
+    rule = SigmaCollection.from_yaml(
+        r"""
+            title: Test
+            status: test
+            logsource:
+                category: process_creation
+                product: windows
+            detection:
+                sel:
+                    CommandLine|contains:
+                        - ' -Filter \*'
+                        - ' /\?'
+                condition: sel
+        """
+    )
+    assert eql_backend.convert(rule) == [
+        r'any where CommandLine regex~ "(.* -Filter \\*.*)" or CommandLine regex~ "(.* /\\?.*)"'
+    ]
+
+
+def test_eql_equals_literal_wildcard(eql_backend: EqlBackend):
+    rule = SigmaCollection.from_yaml(
+        r"""
+            title: Test
+            status: test
+            logsource:
+                category: test_category
+                product: test_product
+            detection:
+                sel:
+                    fieldA: 'a\*b'
+                    fieldB: 'c\?d'
+                condition: sel
+        """
+    )
+    assert eql_backend.convert(rule) == [
+        r'any where fieldA regex~ "(a\\*b)" and fieldB regex~ "(c\\?d)"'
+    ]
+
+
+def test_eql_cased_literal_wildcards(eql_backend: EqlBackend):
+    """|cased keeps the regex case-sensitive (regex instead of regex~)."""
+    rule = SigmaCollection.from_yaml(
+        r"""
+            title: Test
+            status: test
+            logsource:
+                category: process_creation
+                product: windows
+            detection:
+                sel:
+                    CommandLine|cased|contains: ' -Filter \*'
+                condition: sel
+        """
+    )
+    assert eql_backend.convert(rule) == [
+        r'any where CommandLine regex "(.* -Filter \\*.*)"'
+    ]
+
+
+def test_eql_cased_equals_literal_wildcard(eql_backend: EqlBackend):
+    rule = SigmaCollection.from_yaml(
+        r"""
+            title: Test
+            status: test
+            logsource:
+                category: test_category
+                product: test_product
+            detection:
+                sel:
+                    fieldA|cased: 'a\?b'
+                condition: sel
+        """
+    )
+    assert eql_backend.convert(rule) == [r'any where fieldA regex "(a\\?b)"']
+
+
+def test_eql_literal_wildcard_list_keeps_other_values(eql_backend: EqlBackend):
+    """A list containing a literal wildcard is not merged into like~."""
+    rule = SigmaCollection.from_yaml(
+        r"""
+            title: Test
+            status: test
+            logsource:
+                category: test_category
+                product: test_product
+            detection:
+                sel:
+                    fieldA|contains:
+                        - 'foo\*'
+                        - basic
+                condition: sel
+        """
+    )
+    assert eql_backend.convert(rule) == [
+        r'any where fieldA regex~ "(.*foo\\*.*)" or fieldA:"*basic*"'
+    ]
+
+
+def test_eql_windash_literal_wildcard(eql_backend: EqlBackend):
+    """windash expands the value into five OR-linked regex~ conditions."""
+    rule = SigmaCollection.from_yaml(
+        r"""
+            title: Test
+            status: test
+            logsource:
+                category: process_creation
+                product: windows
+            detection:
+                sel:
+                    CommandLine|windash|contains: ' -Filter \*'
+                condition: sel
+        """
+    )
+    assert eql_backend.convert(rule) == [
+        r'any where CommandLine regex~ "(.* -Filter \\*.*)" or CommandLine regex~ "(.* /Filter \\*.*)" or CommandLine regex~ "(.* –Filter \\*.*)" or CommandLine regex~ "(.* —Filter \\*.*)" or CommandLine regex~ "(.* ―Filter \\*.*)"'
+    ]
+
+
+def test_eql_literal_wildcard_escaped_quote(eql_backend: EqlBackend):
+    """Quote is escaped for the Lucene regex and for the enclosing EQL string."""
+    rule = SigmaCollection.from_yaml(
+        r"""
+            title: Test
+            status: test
+            logsource:
+                category: test_category
+                product: test_product
+            detection:
+                sel:
+                    fieldA|contains: 'say "hi" \*'
+                condition: sel
+        """
+    )
+    assert eql_backend.convert(rule) == [
+        r'any where fieldA regex~ "(.*say \\\"hi\\\" \\*.*)"'
+    ]
+
+
 def test_eql_number_list(eql_backend: EqlBackend):
     rule = SigmaCollection.from_yaml(
         """
