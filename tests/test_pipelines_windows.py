@@ -637,6 +637,39 @@ def test_ecs_windows_signed(category, value, expected, backend, query):
     ) == [query.format(expected)]
 
 
+@pytest.mark.parametrize("category", ["image_load", "driver_load"])
+@pytest.mark.parametrize("backend", [LuceneBackend, EqlBackend, ESQLBackend])
+@pytest.mark.parametrize(
+    "values, quoted",
+    [
+        ("[false, '-']", "['false', '-']"),
+        ("[true, false]", "['true', 'false']"),
+        ("[false, null]", "['false', null]"),
+    ],
+)
+def test_ecs_windows_signed_mixed_list(category, backend, values, quoted):
+    """Booleans in a list with other values give the same query as the quoted strings."""
+
+    def convert(value):
+        return backend(ecs_windows()).convert(
+            SigmaCollection.from_yaml(
+                f"""
+                title: Test
+                status: test
+                logsource:
+                    product: windows
+                    category: {category}
+                detection:
+                    sel:
+                        Signed: {value}
+                    condition: sel
+            """
+            )
+        )
+
+    assert convert(values) == convert(quoted)
+
+
 def test_ecs_windows_signed_missing():
     """Rules check for events without a signature state with null and a list of empty values."""
     assert LuceneBackend(ecs_windows()).convert(

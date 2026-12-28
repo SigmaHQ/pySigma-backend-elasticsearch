@@ -11,6 +11,7 @@ from sigma.processing.transformations import (
     SetValueTransformation,
     HashesFieldsDetectionItemTransformation,
 )
+from sigma.processing.transformations.base import ValueTransformation
 from sigma.processing.transformations.values import StringValueTransformation
 from sigma.processing.conditions import (
     LogsourceCondition,
@@ -21,7 +22,7 @@ from sigma.processing.conditions import (
     IsNullCondition,
 )
 from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
-from sigma.types import SigmaString, SigmaType, SpecialChars
+from sigma.types import SigmaBool, SigmaString, SigmaType, SpecialChars
 
 ecs_windows_variable_mappings = {
     "FileVersion": (
@@ -206,6 +207,14 @@ def ecs_windows_registry_dword_items() -> list[ProcessingItem]:
     ]
 
 
+@dataclass
+class EcsWindowsSignedTransformation(ValueTransformation):
+    """Convert each boolean to the string ``true`` or ``false`` and leave other values unchanged."""
+
+    def apply_value(self, field: str | None, val: SigmaBool) -> SigmaString:
+        return SigmaString(str(val).lower())
+
+
 def ecs_windows_signed_items() -> list[ProcessingItem]:
     """Processing items that write boolean ``Signed`` values as the strings ``true`` and ``false``.
 
@@ -215,13 +224,11 @@ def ecs_windows_signed_items() -> list[ProcessingItem]:
     """
     return [
         ProcessingItem(
-            identifier=f"ecs_windows_signed_{value}",
-            transformation=SetValueTransformation(value=value),
+            identifier="ecs_windows_signed",
+            transformation=EcsWindowsSignedTransformation(),
             field_name_conditions=[IncludeFieldCondition(fields=["Signed"])],
-            detection_item_conditions=[MatchValueCondition(value=boolean, cond="all")],
             rule_conditions=[LogsourceCondition(product="windows")],
         )
-        for value, boolean in (("true", True), ("false", False))
     ]
 
 
