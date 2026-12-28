@@ -323,12 +323,31 @@ class ESQLBackend(LuceneRegexMixin, TextQueryBackend):
 
     @staticmethod
     def _has_cased_chars(value: Union[SigmaString, SigmaNumber]) -> bool:
-        """True if lowering the value changes how it matches (it contains letters)."""
+        """True if lowering the value changes how it matches (it contains letters).
+
+        ISO 8601 dates and timestamps contain letters (T, Z) but are not text: they
+        are matched against date fields, which to_lower() does not accept, so they are
+        compared as they are.
+        """
         if not isinstance(value, SigmaString):
+            return False
+        if ESQLBackend._is_iso_datetime(value):
             return False
         return any(
             isinstance(part, str) and part.lower() != part.upper() for part in value.s
         )
+
+    _ISO_DATETIME_RE: ClassVar[Pattern] = re.compile(
+        r"^\d{4}-\d{2}-\d{2}"
+        r"(?:[Tt ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:[Zz]|[+-]\d{2}:?\d{2})?)?$"
+    )
+
+    @staticmethod
+    def _is_iso_datetime(value: Union[SigmaString, SigmaNumber]) -> bool:
+        """True for a wildcard-free string that is an ISO 8601 date or timestamp."""
+        if not isinstance(value, SigmaString) or value.contains_special():
+            return False
+        return ESQLBackend._ISO_DATETIME_RE.match(str(value)) is not None
 
     def decide_convert_condition_as_in_expression(
         self,
@@ -348,6 +367,9 @@ class ESQLBackend(LuceneRegexMixin, TextQueryBackend):
         if any(cased) and not all(cased):
             return False
         if not any(cased) and any(self._has_cased_chars(v) for v in values):
+            # A timestamp must not be lowered along with the other values.
+            if any(self._is_iso_datetime(v) for v in values):
+                return False
             return all(isinstance(v, SigmaString) for v in values)
         return True
 

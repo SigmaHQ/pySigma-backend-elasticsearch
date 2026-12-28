@@ -1136,3 +1136,36 @@ def test_elasticsearch_esql_placeholder_in_like_collect_errors():
     assert backend.convert(SigmaCollection.from_yaml(placeholder_rule)) == []
     assert len(backend.errors) == 1
     assert isinstance(backend.errors[0][1], SigmaFeatureNotSupportedByBackendError)
+
+
+def test_elasticsearch_esql_iso_datetime_not_lowered(esql_backend: ESQLBackend):
+    # ISO 8601 timestamps contain letters, but they are matched against date fields,
+    # which to_lower() does not accept. They are compared as they are.
+    assert (
+        esql_backend.convert(
+            SigmaCollection.from_yaml(
+                """
+            title: Test
+            status: test
+            logsource:
+                category: test_category
+                product: test_product
+            detection:
+                sel1:
+                    fieldA: '2037-09-13T02:48:05Z'
+                sel2:
+                    fieldB:
+                        - '2037-09-13T02:48:05Z'
+                        - '2037-09-13 02:48:05'
+                sel3:
+                    fieldC:
+                        - '2037-09-13T02:48:05Z'
+                        - ValueA
+                condition: sel1 and sel2 and sel3
+        """
+            )
+        )
+        == [
+            'from * metadata _id, _index, _version | where `fieldA`=="2037-09-13T02:48:05Z" and (`fieldB` in ("2037-09-13T02:48:05Z", "2037-09-13 02:48:05")) and (`fieldC`=="2037-09-13T02:48:05Z" or to_lower(`fieldC`)=="valuea")'
+        ]
+    )
