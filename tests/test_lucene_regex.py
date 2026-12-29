@@ -46,6 +46,9 @@ I = {SigmaRegularExpressionFlag.IGNORECASE}
         ("a{b}", set(), r".*(a\{b\}).*"),
         # unbounded "any character" at the start / end needs no extra .*
         (".{1000,}", set(), "(.{1000,})"),
+        # trailing wide '.' bound is the same search as .{n,} and determinizes
+        ("Copy-Item .{2,128}", set(), ".*(Copy-Item .{2,})"),
+        (".{6,64}", set(), "(.{6,})"),
         ("x.*", set(), ".*(x.*)"),
         (r"a\.*", set(), r".*(a\.*).*"),
         # case-insensitive: flag or (?i) at the start
@@ -78,6 +81,9 @@ def test_to_lucene_regex(pattern, flags, expected):
         ("a++", set()),
         ("a{,3}", set()),
         ("a", {SigmaRegularExpressionFlag.MULTILINE}),
+        ("Copy-Item .{2,128}$", set()),
+        ("Copy-Item .{2,128}foo", set()),
+        (".{2,128}Copy-Item", set()),
         ("[!-~]", I),
         (r"[!-\~]", set()),
         ("ß", I),
@@ -100,6 +106,7 @@ def test_to_lucene_regex_refused(pattern, flags):
         (r"a(\s|)b", 0),
         (r"-[a-z]{2,3}\s", re.I),
         (r"\d{2,4}\.x", 0),
+        (r"Copy-Item .{2,128}", 0),
     ],
 )
 def test_to_lucene_regex_same_matches(pattern, flags):
@@ -135,6 +142,12 @@ def test_to_lucene_regex_same_matches(pattern, flags):
         "12.x",
         "1234.x",
         "1.x",
+        "Copy-Item x",
+        "Copy-Item xy",
+        "Copy-Item " + "x" * 50,
+        "Copy-Item " + "x" * 128,
+        "Copy-Item " + "x" * 200,
+        "pre Copy-Item " + "x" * 50,
     ]
     lucene = re.compile(
         to_lucene_regex(
