@@ -6,6 +6,10 @@ from sigma.backends.elasticsearch.elasticsearch_lucene import LuceneBackend
 from sigma.exceptions import SigmaValueError
 from sigma.pipelines.elasticsearch.windows import ecs_windows, ecs_windows_elastic_defend, ecs_windows_old
 from sigma.collection import SigmaCollection
+from sigma.processing.conditions import LogsourceCondition
+from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
+from sigma.processing.resolver import ProcessingPipelineResolver
+from sigma.processing.transformations import AddConditionTransformation, ChangeLogsourceTransformation
 from sigma.rule import SigmaRule
 
 
@@ -601,3 +605,153 @@ def test_ecs_windows_registry_dword_other_category():
         """
         )
     ) == ['registry.data.strings:"DWORD \\(0x00000001\\)"']
+
+
+def _ps_module_rule():
+    return SigmaCollection.from_yaml(
+        """
+        title: Test
+        status: test
+        logsource:
+            category: ps_module
+            product: windows
+        detection:
+            sel:
+                Payload|contains: Get-Clipboard
+            condition: sel
+        """
+    )
+
+
+def _windows_logsources_stub():
+    """Minimal stand-in for windows-logsources with the identifiers ecs_windows skips on."""
+    return ProcessingPipeline(
+        name="windows-logsources-stub",
+        priority=10,
+        items=[
+            ProcessingItem(
+                identifier="windows_ps_module_channel",
+                transformation=AddConditionTransformation({"EventID": 4103}),
+                rule_conditions=[
+                    LogsourceCondition(category="ps_module", product="windows")
+                ],
+            ),
+            ProcessingItem(
+                identifier="windows_ps_module_logsource",
+                transformation=ChangeLogsourceTransformation(
+                    product="windows",
+                    service="powershell",
+                    category="ps_module",
+                ),
+                rule_conditions=[
+                    LogsourceCondition(category="ps_module", product="windows")
+                ],
+            ),
+            ProcessingItem(
+                identifier="windows_logsource_powershell",
+                transformation=AddConditionTransformation(
+                    {
+                        "Channel": [
+                            "Microsoft-Windows-PowerShell/Operational",
+                            "PowerShellCore/Operational",
+                        ]
+                    }
+                ),
+                rule_conditions=[
+                    LogsourceCondition(product="windows", service="powershell")
+                ],
+            ),
+            ProcessingItem(
+                identifier="windows_logsource_security",
+                transformation=AddConditionTransformation({"Channel": "Security"}),
+                rule_conditions=[
+                    LogsourceCondition(product="windows", service="security")
+                ],
+            ),
+        ],
+    )
+
+
+def _resolve(*pipelines):
+    resolver = ProcessingPipelineResolver.from_pipeline_list(pipelines)
+    return resolver.resolve([pipeline.name for pipeline in pipelines])
+
+
+def test_ecs_windows_ps_module_category():
+    assert EqlBackend(ecs_windows()).convert(_ps_module_rule()) == [
+        'any where (winlog.channel like~ ("Microsoft-Windows-PowerShell/Operational", "PowerShellCore/Operational")) and (event.code:"4103" and powershell.file.script_block_text:"*Get-Clipboard*")'
+    ]
+
+
+def test_ecs_windows_ps_script_category():
+    rule = SigmaCollection.from_yaml(
+        """
+        title: Test
+        status: test
+        logsource:
+            category: ps_script
+            product: windows
+        detection:
+            sel:
+                ScriptBlockText|contains: Get-Clipboard
+            condition: sel
+        """
+    )
+    assert EqlBackend(ecs_windows()).convert(rule) == [
+        'any where (winlog.channel like~ ("Microsoft-Windows-PowerShell/Operational", "PowerShellCore/Operational")) and (event.code:"4104" and powershell.file.script_block_text:"*Get-Clipboard*")'
+    ]
+
+
+def test_ecs_windows_powershell_service_unchanged():
+    rule = SigmaCollection.from_yaml(
+        """
+        title: Test
+        status: test
+        logsource:
+            product: windows
+            service: powershell
+        detection:
+            sel:
+                EventID: 4104
+                ScriptBlockText|contains: foo
+            condition: sel
+        """
+    )
+    assert EqlBackend(ecs_windows()).convert(rule) == [
+        'any where (winlog.channel like~ ("Microsoft-Windows-PowerShell/Operational", "PowerShellCore/Operational")) and (event.code:"4104" and powershell.file.script_block_text:"*foo*")'
+    ]
+
+
+def test_ecs_windows_stacked_with_windows_logsources_ps_module():
+    pipeline = _resolve(_windows_logsources_stub(), ecs_windows())
+    query = EqlBackend(pipeline).convert(_ps_module_rule())[0]
+    assert query.count("winlog.channel") == 1
+    assert "event.code:\"4103\"" in query
+    assert "Channel" not in query
+
+
+def test_ecs_windows_stacked_with_windows_logsources_security():
+    rule = SigmaCollection.from_yaml(
+        """
+        title: Test
+        status: test
+        logsource:
+            product: windows
+            service: security
+        detection:
+            sel:
+                EventID: 123
+                Image: test.exe
+            condition: sel
+        """
+    )
+    pipeline = _resolve(_windows_logsources_stub(), ecs_windows())
+    assert EqlBackend(pipeline).convert(rule) == [
+        'any where winlog.channel:"Security" and (event.code:"123" and process.executable:"test.exe")'
+    ]
+
+
+def test_ecs_windows_old_ps_module_category():
+    assert EqlBackend(ecs_windows_old()).convert(_ps_module_rule()) == [
+        'any where (winlog.channel like~ ("Microsoft-Windows-PowerShell/Operational", "PowerShellCore/Operational")) and (event_id==4103 and event_data.Payload:"*Get-Clipboard*")'
+    ]

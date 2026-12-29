@@ -50,6 +50,7 @@ Three pipelines handle Windows event log ingestion via different Winlogbeat vers
 
 1. **`ecs_windows`** - For Winlogbeat ≥ 7.x and the Elastic Windows integration
    - Maps 100+ Windows event fields to modern ECS format (e.g., `EventID` → `event.code`, `Image` → `process.executable`)
+   - Expands category-only PowerShell log sources (`ps_module`, `ps_script`, `ps_classic_*`) to the matching EventID and `winlog.channel`, so `windows-logsources` is not required
    - Conditionally maps fields that differ based on event category/service (e.g., `CommandLine` maps to `process.command_line` for process creation but `powershell.command.value` for PowerShell logs)
    - Adds `winlog.event_data.` prefix to unmapped fields
    - Converts Sysmon registry values `DWORD (0xHHHHHHHH)` in `Details` (`registry_set`, `registry_event`) to the decimal string that Winlogbeat ≥ 8.3 and the Windows integration store in `registry.data.strings` (e.g. `DWORD (0x00000001)` → `1`). QWORD values are left unchanged. Winlogbeat 8.0 to 8.2 stored the hex text (`0x00000001`) instead, so such rules do not match data from those versions.
