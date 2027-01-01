@@ -4,7 +4,10 @@ from typing import ClassVar
 
 from sigma.exceptions import SigmaValueError
 from sigma.pipelines.common import generate_windows_logsource_items
+from sigma.processing.condition_expressions import parse_condition_expression
 from sigma.processing.transformations import (
+    AddConditionTransformation,
+    ChangeLogsourceTransformation,
     FieldMappingTransformation,
     AddFieldnamePrefixTransformation,
     ConvertTypeTransformation,
@@ -19,6 +22,7 @@ from sigma.processing.conditions import (
     MatchValueCondition,
     MatchStringCondition,
     IsNullCondition,
+    RuleProcessingItemAppliedCondition,
 )
 from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
 from sigma.types import SigmaString, SigmaType, SpecialChars
@@ -206,12 +210,102 @@ def ecs_windows_registry_dword_items() -> list[ProcessingItem]:
     ]
 
 
+# Same PowerShell categories as windows_generic_category_channel_mapping in
+# pySigma-pipeline-windows. Copied so ecs_windows can expand them without a
+# runtime dependency on that package.
+ecs_windows_generic_category_channel_mapping = {
+    "ps_module": {"service": "powershell", "EventID": 4103},
+    "ps_script": {"service": "powershell", "EventID": 4104},
+    "ps_classic_start": {"service": "powershell-classic", "EventID": 400},
+    "ps_classic_provider_start": {"service": "powershell-classic", "EventID": 600},
+    "ps_classic_script": {"service": "powershell-classic", "EventID": 800},
+}
+
+
+def ecs_windows_generic_category_items() -> list[ProcessingItem]:
+    """Expand category-only PowerShell rules to EventID and the matching service.
+
+    windows-logsources does the same expansion. Skip it when that pipeline already
+    added the category EventID, otherwise stacking both pipelines duplicates event.code.
+    """
+    return [
+        processing_item
+        for category_name, info in ecs_windows_generic_category_channel_mapping.items()
+        for processing_item in (
+            ProcessingItem(
+                identifier=f"ecs_windows_{category_name}_eventid",
+                transformation=AddConditionTransformation({"EventID": info["EventID"]}),
+                rule_conditions={
+                    "logsource": LogsourceCondition(
+                        category=category_name,
+                        product="windows",
+                    ),
+                    "windows_logsources": RuleProcessingItemAppliedCondition(
+                        f"windows_{category_name}_channel"
+                    ),
+                },
+                rule_condition_expression=parse_condition_expression(
+                    "logsource and not windows_logsources"
+                ),
+            ),
+            ProcessingItem(
+                identifier=f"ecs_windows_{category_name}_logsource",
+                transformation=ChangeLogsourceTransformation(
+                    product="windows",
+                    service=info["service"],
+                    category=category_name,
+                ),
+                rule_conditions={
+                    "logsource": LogsourceCondition(
+                        category=category_name,
+                        product="windows",
+                    ),
+                    "windows_logsources": RuleProcessingItemAppliedCondition(
+                        f"windows_{category_name}_channel"
+                    ),
+                },
+                rule_condition_expression=parse_condition_expression(
+                    "logsource and not windows_logsources"
+                ),
+            ),
+        )
+    ]
+
+
+def ecs_windows_logsource_items() -> list[ProcessingItem]:
+    """Add winlog.channel from the Sigma service, unless windows-logsources already did.
+
+    That pipeline writes Channel and keeps the same windows_logsource_{service}
+    identifier. ecs_windows later maps Channel to winlog.channel, so adding the
+    ECS channel again produces the duplicate clause in issue #45.
+    """
+    items = []
+    for item in generate_windows_logsource_items("winlog.channel", "{source}"):
+        items.append(
+            ProcessingItem(
+                identifier=item.identifier,
+                transformation=item.transformation,
+                rule_conditions={
+                    "logsource": item.rule_conditions[0],
+                    "windows_logsources": RuleProcessingItemAppliedCondition(
+                        item.identifier
+                    ),
+                },
+                rule_condition_expression=parse_condition_expression(
+                    "logsource and not windows_logsources"
+                ),
+            )
+        )
+    return items
+
+
 def ecs_windows() -> ProcessingPipeline:
     return ProcessingPipeline(
         name="Elastic Common Schema (ECS) Windows log mappings from Winlogbeat from version 7",
         priority=20,
         allowed_backends=("elasticsearch", "eql", "esql", "lucene", "opensearch"),
-        items=generate_windows_logsource_items("winlog.channel", "{source}")
+        items=ecs_windows_generic_category_items()
+        + ecs_windows_logsource_items()
         + ecs_windows_hashes_items()
         + ecs_windows_registry_dword_items()
         + [  # Variable field mapping depending on category/service
@@ -405,7 +499,8 @@ def ecs_windows_old() -> ProcessingPipeline:
         name="Elastic Common Schema (ECS) Windows log mappings from Winlogbeat up to version 6",
         priority=20,
         allowed_backends=("elasticsearch", "eql", "esql", "lucene", "opensearch"),
-        items=generate_windows_logsource_items("winlog.channel", "{source}")
+        items=ecs_windows_generic_category_items()
+        + ecs_windows_logsource_items()
         + [
             ProcessingItem(  # Field mappings
                 identifier="ecs_windows_field_mapping",
