@@ -39,9 +39,14 @@ Known differences (all about characters rarely found in log values):
 - With ``i``, each letter matches its upper and lower case; Python also matches a
   few special Unicode characters (e.g. the Kelvin sign for ``k``).
 
-Elasticsearch may still reject a translated pattern as "too complex to
-determinize" (e.g. a wide bounded repeat such as ``.{6,64}`` after the leading
-``.*``). That is reported by Elasticsearch when the query runs.
+A wide bounded ``.`` repeat is expensive for Lucene to determinize once the
+pattern also has a literal prefix or a leading ``.*``. On OpenSearch 2.x that
+failure is a silent ``MatchNoDocsQuery``. For ``re.search``, a trailing
+``.{n,m}`` matches the same values as ``.{n,}``, so a trailing bound above
+``_MAX_SAFE_DOT_BOUND`` is rewritten to the unbounded form. The same bound
+under ``$``, or with text after it, can't be relaxed without changing the
+match, so translation raises ``LuceneRegexError`` instead of emitting a query
+that matches nothing.
 """
 
 import re
@@ -76,6 +81,9 @@ _ANY_REPEAT_START = re.compile(r"\.(\*|\+|\{\d+,\})")
 _ANY_REPEAT_END = re.compile(r"\.(\*|\+|\{\d+,\})$")
 # A {...} that may be a quantifier: only digits and commas between the braces.
 _QUANTIFIER_CANDIDATE = re.compile(r"\{([0-9,]*)\}")
+# OpenSearch 2.18 / Lucene 9.12 still determinized ``.*(Copy-Item .{2,40}).*``.
+# ``.{2,48}`` with the same prefix already became a silent MatchNoDocsQuery.
+_MAX_SAFE_DOT_BOUND = 40
 
 
 def to_lucene_regex(
@@ -158,6 +166,7 @@ def _branch(pattern: str, ignore_case: bool) -> str:
             )
             pattern = rest
 
+    pattern = _rewrite_dot_bounds(pattern, anchored_end=(tail == ""))
     middle = _body(pattern, ignore_case)
     # .* around a pattern that already starts/ends with an unbounded "any character"
     # repeat adds nothing, but can make the pattern too complex for Elasticsearch
@@ -497,6 +506,52 @@ def _quantifier_end(pattern: str, start: int):
             f"Quantifier {{,n}} can't be translated for Lucene: {pattern}"
         )
     return None
+
+
+def _rewrite_dot_bounds(pattern: str, anchored_end: bool) -> str:
+    """Relax or refuse wide ``.{n,m}`` repeats that Lucene can't determinize.
+
+    A trailing bound is only relaxed for unanchored search: ``re.search`` of
+    ``Copy-Item .{2,128}`` succeeds on the same values as ``Copy-Item .{2,}``.
+    """
+    out: List[str] = []
+    i = 0
+    while i < len(pattern):
+        c = pattern[i]
+        if c == "\\":
+            out.append(pattern[i : i + 2])
+            i += 2
+            continue
+        if c == "[":
+            end = _class_end(pattern, i)
+            out.append(pattern[i : end + 1])
+            i = end + 1
+            continue
+        if c == "." and i + 1 < len(pattern) and pattern[i + 1] == "{":
+            end = _quantifier_end(pattern, i + 1)
+            if end is not None:
+                body = pattern[i + 2 : end]
+                if "," in body:
+                    lower, upper = body.split(",", 1)
+                    if upper.isdigit() and int(upper) > _MAX_SAFE_DOT_BOUND:
+                        rest = pattern[end + 1 :]
+                        if rest.startswith("?"):
+                            rest = rest[1:]
+                        trailing = rest == ""
+                        if trailing and not anchored_end:
+                            out.append(".{" + lower + ",}")
+                            i = end + 1
+                            continue
+                        raise LuceneRegexError(
+                            "Wide bounded '.' repeat can't be translated for Lucene "
+                            f"without a silent determinize miss: {pattern}"
+                        )
+                out.append(pattern[i : end + 1])
+                i = end + 1
+                continue
+        out.append(c)
+        i += 1
+    return "".join(out)
 
 
 def _starts_with_quantifier(text: str) -> bool:

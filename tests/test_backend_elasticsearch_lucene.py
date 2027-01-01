@@ -170,6 +170,23 @@ def test_lucene_regex_query(lucene_backend: LuceneBackend):
     assert lucene_backend.convert(rule) == ["fieldA:/.*(foo.*bar).*/ AND fieldB:foo"]
 
 
+def test_lucene_regex_wide_trailing_dot_bound(lucene_backend: LuceneBackend):
+    rule = SigmaCollection.from_yaml(
+        r"""
+            title: Test
+            status: test
+            logsource:
+                category: test_category
+                product: test_product
+            detection:
+                sel:
+                    fieldA|re: 'Copy-Item .{2,128}'
+                condition: sel
+        """
+    )
+    assert lucene_backend.convert(rule) == ["fieldA:/.*(Copy-Item .{2,})/"]
+
+
 def test_lucene_regex_query_escaped_input(lucene_backend: LuceneBackend):
     rule = SigmaCollection.from_yaml(
         """
