@@ -111,3 +111,23 @@ def test_ecs_zeek_dns_answer_excluded(pipeline, field):
     assert LuceneBackend(pipeline()).convert(rule) == [
         f"event.dataset:zeek.dns AND (dns.question.name:example.invalid AND (NOT {field}:127.0.0.1))"
     ]
+
+
+@pytest.mark.parametrize(
+    "logsource", ["{category: firewall}", "{product: zeek, service: conn}"]
+)
+def test_ecs_zeek_beats_connection(logsource):
+    rule = SigmaCollection.from_yaml(
+        f"""
+        title: Test
+        status: test
+        logsource: {logsource}
+        detection:
+            sel:
+                conn_state: S0
+            condition: sel
+        """
+    )
+    assert LuceneBackend(ecs_zeek_beats()).convert(rule) == [
+        "event.dataset:zeek.connection AND zeek.connection.state:S0"
+    ]
