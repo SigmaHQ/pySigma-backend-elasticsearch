@@ -30,6 +30,10 @@ jobs:
           cache: poetry
       - name: Install dependencies
         run: poetry install
+      - name: Install security tools
+        run: pipx install bandit
+      - name: Run bandit
+        run: bandit -r . -x ./tests -ll
       - name: Run tests
         run: poetry run pytest --cov=sigma --cov-report term --cov-report xml:cov.xml -vv
       - name: Store coverage for badge
