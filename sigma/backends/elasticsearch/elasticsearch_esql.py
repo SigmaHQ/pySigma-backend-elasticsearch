@@ -179,6 +179,10 @@ class ESQLBackend(LuceneRegexMixin, TextQueryBackend):
     in_expressions_allow_wildcards: ClassVar[bool] = (
         False  # Values in list can contain wildcards. If set to False (default) only plain values are converted into in-expressions.
     )
+    # The list form uses the case-sensitive 'in' operator for |cased values.
+    # Evaluated by pySigma versions that convert such lists into separate
+    # conditions by default and ignored by older ones.
+    in_expressions_allow_cased: ClassVar[bool] = True
     field_in_list_expression: ClassVar[str] = (
         "{field} {op} ({list})"  # Expression for field in list of values as format string with placeholders {field}, {op} and {list}
     )
