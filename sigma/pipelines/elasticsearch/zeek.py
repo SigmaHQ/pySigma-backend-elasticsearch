@@ -35,6 +35,15 @@ def ecs_zeek_beats() -> ProcessingPipeline:
             for category, service in ecs_zeek_beats_category_service_mapping.items()
         ]
         + [
+            ProcessingItem(  # Filebeat uses zeek.connection for conn.log
+                identifier="zeek_mapping_service_conn_to_connection",
+                transformation=ChangeLogsourceTransformation(
+                    product="zeek", service="connection"
+                ),
+                rule_conditions=[
+                    LogsourceCondition(product="zeek", service="conn"),
+                ],
+            ),
             ProcessingItem(
                 identifier="zeek_ecs_event_dataset",
                 transformation=AddConditionTransformation(
@@ -176,7 +185,7 @@ def ecs_zeek_beats() -> ProcessingPipeline:
                         "cache_add_tx_mpg": "zeek.connection.cache_add_tx_mpg",
                         "cache_del_mpg": "zeek.connection.cache_del_mpg",
                         "cache_entries": "zeek.connection.cache_entries",
-                        "conn_state": "zeek.connection.conn_state",
+                        "conn_state": "zeek.connection.state",
                         "conn_uids": "zeek.files.session_ids",
                         "corelight_shunted": "zeek.connection.corelight_shunted",
                         "history": "zeek.connection.history",
