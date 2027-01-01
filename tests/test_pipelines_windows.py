@@ -601,3 +601,93 @@ def test_ecs_windows_registry_dword_other_category():
         """
         )
     ) == ['registry.data.strings:"DWORD \\(0x00000001\\)"']
+
+
+@pytest.mark.parametrize("category", ["image_load", "driver_load"])
+@pytest.mark.parametrize(
+    "value, expected", [("'true'", "true"), ("'false'", "false"), ("true", "true"), ("false", "false")]
+)
+@pytest.mark.parametrize(
+    "backend, query",
+    [
+        (LuceneBackend, "winlog.event_data.Signed:{}"),
+        (EqlBackend, 'any where winlog.event_data.Signed:"{}"'),
+        (
+            ESQLBackend,
+            'from * metadata _id, _index, _version | where to_lower(`winlog.event_data.Signed`)=="{}"',
+        ),
+    ],
+)
+def test_ecs_windows_signed(category, value, expected, backend, query):
+    """Winlogbeat and the Windows integration keep Signed as a string in winlog.event_data."""
+    assert backend(ecs_windows()).convert(
+        SigmaCollection.from_yaml(
+            f"""
+            title: Test
+            status: test
+            logsource:
+                product: windows
+                category: {category}
+            detection:
+                sel:
+                    Signed: {value}
+                condition: sel
+        """
+        )
+    ) == [query.format(expected)]
+
+
+@pytest.mark.parametrize("category", ["image_load", "driver_load"])
+@pytest.mark.parametrize("backend", [LuceneBackend, EqlBackend, ESQLBackend])
+@pytest.mark.parametrize(
+    "values, quoted",
+    [
+        ("[false, '-']", "['false', '-']"),
+        ("[true, false]", "['true', 'false']"),
+        ("[false, null]", "['false', null]"),
+    ],
+)
+def test_ecs_windows_signed_mixed_list(category, backend, values, quoted):
+    """Booleans in a list with other values give the same query as the quoted strings."""
+
+    def convert(value):
+        return backend(ecs_windows()).convert(
+            SigmaCollection.from_yaml(
+                f"""
+                title: Test
+                status: test
+                logsource:
+                    product: windows
+                    category: {category}
+                detection:
+                    sel:
+                        Signed: {value}
+                    condition: sel
+            """
+            )
+        )
+
+    assert convert(values) == convert(quoted)
+
+
+def test_ecs_windows_signed_missing():
+    """Rules check for events without a signature state with null and a list of empty values."""
+    assert LuceneBackend(ecs_windows()).convert(
+        SigmaCollection.from_yaml(
+            """
+            title: Test
+            status: test
+            logsource:
+                product: windows
+                category: image_load
+            detection:
+                filter_null:
+                    Signed: null
+                filter_empty:
+                    Signed:
+                        - ''
+                        - '-'
+                condition: 1 of filter_*
+        """
+        )
+    ) == ['(NOT _exists_:winlog.event_data.Signed) OR (winlog.event_data.Signed:("" OR \\-))']

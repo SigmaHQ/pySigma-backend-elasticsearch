@@ -11,6 +11,7 @@ from sigma.processing.transformations import (
     SetValueTransformation,
     HashesFieldsDetectionItemTransformation,
 )
+from sigma.processing.transformations.base import ValueTransformation
 from sigma.processing.transformations.values import StringValueTransformation
 from sigma.processing.conditions import (
     LogsourceCondition,
@@ -21,7 +22,7 @@ from sigma.processing.conditions import (
     IsNullCondition,
 )
 from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
-from sigma.types import SigmaString, SigmaType, SpecialChars
+from sigma.types import SigmaBool, SigmaString, SigmaType, SpecialChars
 
 ecs_windows_variable_mappings = {
     "FileVersion": (
@@ -206,6 +207,31 @@ def ecs_windows_registry_dword_items() -> list[ProcessingItem]:
     ]
 
 
+@dataclass
+class EcsWindowsSignedTransformation(ValueTransformation):
+    """Convert each boolean to the string ``true`` or ``false`` and leave other values unchanged."""
+
+    def apply_value(self, field: str | None, val: SigmaBool) -> SigmaString:
+        return SigmaString(str(val).lower())
+
+
+def ecs_windows_signed_items() -> list[ProcessingItem]:
+    """Processing items that write boolean ``Signed`` values as the strings ``true`` and ``false``.
+
+    Neither Winlogbeat nor the Elastic Windows integration writes ``file.code_signature.signed``.
+    Both keep the Sysmon value in ``winlog.event_data.Signed``, a keyword field, so rules that use
+    a YAML boolean have to be compared with the string.
+    """
+    return [
+        ProcessingItem(
+            identifier="ecs_windows_signed",
+            transformation=EcsWindowsSignedTransformation(),
+            field_name_conditions=[IncludeFieldCondition(fields=["Signed"])],
+            rule_conditions=[LogsourceCondition(product="windows")],
+        )
+    ]
+
+
 def ecs_windows() -> ProcessingPipeline:
     return ProcessingPipeline(
         name="Elastic Common Schema (ECS) Windows log mappings from Winlogbeat from version 7",
@@ -214,6 +240,7 @@ def ecs_windows() -> ProcessingPipeline:
         items=generate_windows_logsource_items("winlog.channel", "{source}")
         + ecs_windows_hashes_items()
         + ecs_windows_registry_dword_items()
+        + ecs_windows_signed_items()
         + [  # Variable field mapping depending on category/service
             ProcessingItem(
                 identifier=f"elasticsearch_windows-{field}-{logsrc_field}-{logsrc}",
@@ -257,7 +284,6 @@ def ecs_windows() -> ProcessingPipeline:
                         "DestinationPort": "destination.port",
                         "DestinationPortName": "network.protocol",
                         "ImageLoaded": "file.path",
-                        "Signed": "file.code_signature.signed",
                         "SignatureStatus": "file.code_signature.status",
                         "Imphash": "file.pe.imphash",
                         "SourceProcessGuid": "process.entity_id",
