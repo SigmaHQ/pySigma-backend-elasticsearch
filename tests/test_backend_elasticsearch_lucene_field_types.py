@@ -352,3 +352,7 @@ name: Field types
 transformations:
   - type: set_elastic_type
 """)
+
+
+def test_negative_number_in_list_on_analyzed_field():
+    assert convert("text", "fieldA", [-5, 3, "value"]) == r'fieldA:(\-5 OR 3 OR "value")'

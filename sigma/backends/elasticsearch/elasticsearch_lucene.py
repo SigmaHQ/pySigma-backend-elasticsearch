@@ -102,6 +102,8 @@ class LuceneBackend(LuceneRegexMixin, TextQueryBackend):
     # Characters that the query_string parser treats as whitespace between terms
     query_string_whitespace: ClassVar[str] = " \t\n\r\u3000"
     # Characters quoted in addition to wildcards and string quote
+    # The "-" also lets pySigma escape the minus sign of negative numbers (convert_value_num), as a
+    # leading "-" is the query_string NOT operator.
     add_escaped: ClassVar[str] = '+-=&|!(){}[]<>^"~*?:\\/' + query_string_whitespace
     bool_values: ClassVar[Dict[bool, str]] = (
         {  # Values to which boolean values are mapped.
@@ -361,32 +363,6 @@ class LuceneBackend(LuceneRegexMixin, TextQueryBackend):
     def escape_and_quote_field(self, field_name: str) -> str:
         return self.escape_operator_word(super().escape_and_quote_field(field_name))
 
-    def _convert_number(self, value: Any) -> str:
-        """
-        A leading "-" is the query_string NOT operator: f:-5 is a parse error, f:(-5 OR 3) and the
-        keyword -5 negate the term. Negative numbers get an escaped minus sign.
-        """
-        converted = str(value)
-        if converted.startswith("-"):
-            return self.escape_char + converted
-        return converted
-
-    def convert_condition_field_eq_val_num(
-        self, cond: ConditionFieldEqualsValueExpression, state: ConversionState
-    ) -> Union[str, DeferredQueryExpression]:
-        return (
-            self.escape_and_quote_field(cond.field)
-            + self.eq_token
-            + self._convert_number(cond.value)
-        )
-
-    def convert_condition_val_num(
-        self, cond: ConditionValueExpression, state: ConversionState
-    ) -> Union[str, DeferredQueryExpression]:
-        return self.unbound_value_num_expression.format(
-            value=self._convert_number(cond.value)
-        )
-
     def convert_condition_val_str(
         self, cond: ConditionValueExpression, state: ConversionState
     ) -> Union[str, DeferredQueryExpression]:
@@ -492,30 +468,12 @@ class LuceneBackend(LuceneRegexMixin, TextQueryBackend):
                     (
                         self.convert_value_str_analyzed(arg.value, state)
                         if isinstance(arg.value, SigmaString)
-                        else self._convert_number(arg.value)
+                        else self.convert_value_num(arg.value, state)
                     )
                     for arg in cond.args
                 ),
             )
-        # Same as TextQueryBackend, but numbers in the list are converted with _convert_number.
-        if {arg.field for arg in cond.args} != {field}:
-            raise ValueError("Field in list expression requires all fields to be the same")
-        return self.field_in_list_expression.format(
-            field=self.escape_and_quote_field(field),
-            op=(
-                self.or_in_operator
-                if isinstance(cond, ConditionOR)
-                else self.and_in_operator
-            ),
-            list=self.list_separator.join(
-                (
-                    self.convert_value_str(arg.value, state)
-                    if isinstance(arg.value, SigmaString)
-                    else self._convert_number(arg.value)
-                )
-                for arg in cond.args
-            ),
-        )
+        return super().convert_condition_as_in_expression(cond, state)
 
     # ------------------------------------------------------------------
     # Correlation rule conversion: event_count and value_count
