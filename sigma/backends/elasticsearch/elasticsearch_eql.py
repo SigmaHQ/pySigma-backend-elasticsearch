@@ -494,16 +494,11 @@ class EqlBackend(LuceneRegexMixin, TextQueryBackend):
     def convert_condition_field_eq_val_str_case_sensitive(
         self, cond: ConditionFieldEqualsValueExpression, state: ConversionState
     ) -> Union[str, DeferredQueryExpression]:
-        """|cased values with wildcards are matched with like, == would compare the
-        wildcard characters literally."""
+        """|cased values with literal * or ? are matched with a regex like their case-insensitive
+        counterparts, everything else with == or like (case_sensitive_wildcard_match_expression)."""
         if self._contains_literal_wildcard(cond.value):
             return self.convert_condition_field_eq_val_str_literal_wildcard(
                 cond, state, case_sensitive=True
-            )
-        if cond.value.contains_special():
-            return self.case_sensitive_wildcard_match_expression.format(
-                field=self.escape_and_quote_field(cond.field),
-                value=self.convert_value_str(cond.value, state),
             )
         return super().convert_condition_field_eq_val_str_case_sensitive(cond, state)
 
